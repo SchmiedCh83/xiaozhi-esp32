@@ -121,7 +121,6 @@ choice
         bool "Swedish"
     config LANGUAGE_SR_RS
         bool "Serbian"
-endchoice
     config BOARD_TYPE_ATK_DNESP32S3
         bool "Alientek ATK-DNESP32S3 Development Board (正点原子)"
         depends on IDF_TARGET_ESP32S3
