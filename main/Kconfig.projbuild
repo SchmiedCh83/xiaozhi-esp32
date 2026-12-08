@@ -125,25 +125,6 @@ endchoice
 
 choice BOARD_TYPE
 
-// ---------------------------------------------------------------------
-// DATEI D: Registrierung in main/Kconfig.projbuild & main/CMakeLists.txt
-// ---------------------------------------------------------------------
-// In main/Kconfig.projbuild unter "choice BOARD_TYPE" ergaenzen:
-//   config BOARD_TYPE_XIAO_ESP32S3_SENSE
-//       bool "Seeed XIAO ESP32-S3 Sense"
-//       depends on IDF_TARGET_ESP32S3
-//
-// In main/CMakeLists.txt ergaenzen:
-//   elseif(CONFIG_BOARD_TYPE_XIAO_ESP32S3_SENSE)
-//       set(BOARD_TYPE "xiao-esp32s3-sense")
-//       set(BUILTIN_TEXT_FONT font_puhui_basic_14_1)
-//       set(BUILTIN_ICON_FONT font_awesome_14_1)
-//
-// =====================================================================
-// SCHRITT 2: .bin automatisch auf GitHub bauen (.github/workflows/build-xiao.yml)
-// =====================================================================
-// Lege in deinem Fork die Datei ".github/workflows/build-xiao.yml" an:
-/*
 name: Build XIAO S3 Sense
 on:
   workflow_dispatch:
@@ -159,28 +140,6 @@ jobs:
         with:
           name: xiao-esp32s3-sense-bin
           path: releases/*.zip
-*/
-// Danach auf GitHub unter "Actions" -> "Build XIAO S3 Sense" -> "Run workflow" klicken.
-// Nach ~5 Min das ZIP bei Artifacts herunterladen -> darin liegt "merged-binary.bin"!
-//
-// =====================================================================
-// SCHRITT 3: Flashen mit Espressif Flash Download Tool (Windows)
-// =====================================================================
-// 1. XIAO ESP32-S3 Sense in Download-Modus setzen:
-//    BOOT-Taste gedrueckt halten -> RST kurz druecken -> BOOT loslassen.
-// 2. Flash Download Tool starten:
-//    - ChipType: ESP32-S3 | WorkMode: Develop | LoadMode: UART
-//    - Datei:    merged-binary.bin   | Adresse: 0x0   | Haken [x] setzen!
-//    - Flash:    80MHz | SPI Mode: DIO | COM-Port waehlen | Baud: 921600
-// 3. Klicke auf "START" bis "FINISH" erscheint, dann RST druecken.
-//
-// =====================================================================
-// SCHRITT 4: Mit Xiaozhi Console (https://xiaozhi.me) verbinden
-// =====================================================================
-// 1. Am Handy/PC mit WLAN-Hotspot "Xiaozhi-XXXXXX" verbinden.
-// 2. Im Browser http://192.168.4.1 oeffnen & dein WLAN-Passwort speichern.
-// 3. Bot startet neu & zeigt/spricht einen 6-stelligen Aktivierungscode.
-// 4. Auf https://xiaozhi.me einloggen -> Geraet hinzufuegen -> Code eingeben!
 
     prompt "Target Board"
     default BOARD_TYPE_BREAD_COMPACT_ESP32 if IDF_TARGET_ESP32
