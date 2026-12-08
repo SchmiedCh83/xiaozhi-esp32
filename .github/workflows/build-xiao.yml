@@ -1,0 +1,15 @@
+name: Build XIAO S3 Sense
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Firmware
+        run: python3 scripts/build.py xiao-esp32s3-sense
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiao-esp32s3-sense-bin
+          path: build/merged-binary.bin
