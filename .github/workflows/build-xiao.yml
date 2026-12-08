@@ -4,11 +4,13 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.4
+    container: espressif/idf:release-v6.1
     steps:
       - uses: actions/checkout@v4
       - name: Build Firmware
-        run: python3 scripts/build.py xiao-esp32s3-sense
+        run: |
+          source /opt/esp/idf/export.sh
+          python3 scripts/build.py xiao-esp32s3-sense
       - uses: actions/upload-artifact@v4
         with:
           name: xiao-esp32s3-sense-bin
