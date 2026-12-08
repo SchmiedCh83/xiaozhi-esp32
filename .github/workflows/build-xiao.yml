@@ -8,6 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Firmware
+        shell: bash
         run: |
           source /opt/esp/idf/export.sh
           python3 scripts/build.py xiao-esp32s3-sense
