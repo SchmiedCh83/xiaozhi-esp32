@@ -1,6 +1,3 @@
-// ---------------------------------------------------------------------
-// DATEI B: main/boards/xiao-esp32s3-sense/xiao_s3_sense_board.cc
-// ---------------------------------------------------------------------
 #include "wifi_board.h"
 #include "audio/codecs/no_audio_codec.h"
 #include "display/oled_display.h"
@@ -13,8 +10,6 @@
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
-// Fuer 1.5" SH1107 (128x128): idf.py add-dependency "espressif/esp_lcd_sh1107^1.2.0"
-// #include <esp_lcd_sh1107.h>
 
 #define TAG "XiaoS3SenseBoard"
 
@@ -41,17 +36,16 @@ private:
 
     void InitializeOledDisplay() {
         esp_lcd_panel_io_i2c_config_t io_config = {};
-            io_config.dev_addr = 0x3C;
-            io_config.on_color_trans_done = nullptr;
-            io_config.user_ctx = nullptr;
-            io_config.control_phase_bytes = 1;
-            io_config.dc_bit_offset = 6;
-            io_config.lcd_cmd_bits = 8;
-            io_config.lcd_param_bits = 8;
-            io_config.flags.dc_low_on_data = 0;
-            io_config.flags.disable_control_phase = 0;
-            io_config.scl_speed_hz = 400 * 1000;
-        };
+        io_config.dev_addr = 0x3C;
+        io_config.on_color_trans_done = nullptr;
+        io_config.user_ctx = nullptr;
+        io_config.control_phase_bytes = 1;
+        io_config.dc_bit_offset = 6;
+        io_config.lcd_cmd_bits = 8;
+        io_config.lcd_param_bits = 8;
+        io_config.flags.dc_low_on_data = 0;
+        io_config.flags.disable_control_phase = 0;
+        io_config.scl_speed_hz = 400 * 1000;
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
 
         esp_lcd_panel_dev_config_t panel_config = {};
@@ -79,6 +73,9 @@ private:
                 return;
             }
             app.ToggleChatState();
+        });
+        touch_button_.OnClick([this]() {
+            Application::GetInstance().ToggleChatState();
         });
     }
 
