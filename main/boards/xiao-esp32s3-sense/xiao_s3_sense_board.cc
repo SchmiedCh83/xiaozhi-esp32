@@ -270,15 +270,15 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
 
     auto drawEyeCustom = [&](int cx, int cy, bool halfOpen, int eyePx, int eyePy) {
         if (blinking) {
-            fbFillRoundRect(fb, cx - 16, cy - 2, 32, 4, 2, true);
+            fbFillRoundRect(fb, cx - 17, cy - 2, 34, 4, 2, true);
             return;
         }
-        int w = 30;
-        int h = (mood == FaceMood::Error) ? 14 : 30;
-        fbFillRoundRect(fb, cx - w / 2, cy - h / 2, w, h, (mood == FaceMood::Error) ? 5 : 9, true);
+        int w = 34;
+        int h = (mood == FaceMood::Error) ? 14 : 32;
+        fbFillRoundRect(fb, cx - w / 2, cy - h / 2, w, h, (mood == FaceMood::Error) ? 5 : 10, true);
 
         int clampedPy = halfOpen ? std::clamp(eyePy, -2, 2) : eyePy;
-        fbFillCircle(fb, cx + eyePx, cy + clampedPy, 7, false);
+        fbFillCircle(fb, cx + eyePx, cy + clampedPy, 6, false);
         fbFillCircle(fb, cx + eyePx - 2, cy + clampedPy - 2, 2, true);
     };
 
@@ -296,8 +296,8 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         } else if (funny == FunnyFace::CrossEyed) {
             fbDrawQuadCurve(fb, 20, 18, 38, 12, 54, 20, 1, true);
             fbDrawThickLine(fb, 74, 29, 106, 23, 1, true);
-            drawEyeCustom(38, 50, false, 8, -3);
-            drawEyeCustom(90, 50, false, -8, 3);
+            drawEyeCustom(38, 50, false, 9, -3);
+            drawEyeCustom(90, 50, false, -9, 3);
             fbDrawQuadCurve(fb, 42, 92, 53, 83, 64, 92, 1, true);
             fbDrawQuadCurve(fb, 64, 92, 75, 101, 86, 92, 1, true);
         } else if (funny == FunnyFace::HappyLaugh) {
@@ -324,53 +324,59 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         return;
     }
 
-    int px = static_cast<int>(std::lroundf(std::clamp(gx, -1.0f, 1.0f) * 7.0f));
-    int py = static_cast<int>(std::lroundf(std::clamp(gy, -1.0f, 1.0f) * 6.0f));
-    int browLift = static_cast<int>(std::lroundf(std::clamp(gy, -1.0f, 1.0f) * 3.0f));
+    float cgx = std::clamp(gx, -1.0f, 1.0f);
+    float cgy = std::clamp(gy, -1.0f, 1.0f);
+    int px = static_cast<int>(std::lroundf(cgx * 10.0f));
+    int py = static_cast<int>(std::lroundf(cgy * 8.0f));
+    int headX = static_cast<int>(std::lroundf(cgx * 5.0f));
+    int headY = static_cast<int>(std::lroundf(cgy * 3.0f));
+    int browLift = static_cast<int>(std::lroundf(cgy * 3.0f));
 
-    // 1. Augenbrauen
+    // 1. Augenbrauen (folgen mit leichter Kopf-Parallaxe)
     if (mood == FaceMood::Idle) {
-        fbDrawQuadCurve(fb, 22, 24 + browLift, 38, 19 + browLift, 53, 24 + browLift, 1, true);
-        fbDrawQuadCurve(fb, 75, 24 + browLift, 90, 19 + browLift, 106, 24 + browLift, 1, true);
+        fbDrawQuadCurve(fb, 21 + headX, 24 + headY + browLift, 38 + headX, 19 + headY + browLift, 54 + headX, 24 + headY + browLift, 1, true);
+        fbDrawQuadCurve(fb, 74 + headX, 24 + headY + browLift, 90 + headX, 19 + headY + browLift, 107 + headX, 24 + headY + browLift, 1, true);
     } else if (mood == FaceMood::Listen) {
-        fbDrawQuadCurve(fb, 21, 19 + browLift, 38, 13 + browLift, 54, 19 + browLift, 1, true);
-        fbDrawQuadCurve(fb, 74, 19 + browLift, 90, 13 + browLift, 107, 19 + browLift, 1, true);
+        fbDrawQuadCurve(fb, 20 + headX, 19 + headY + browLift, 38 + headX, 13 + headY + browLift, 55 + headX, 19 + headY + browLift, 1, true);
+        fbDrawQuadCurve(fb, 73 + headX, 19 + headY + browLift, 90 + headX, 13 + headY + browLift, 108 + headX, 19 + headY + browLift, 1, true);
     } else if (mood == FaceMood::Think) {
-        fbDrawThickLine(fb, 22, 27, 54, 30, 1, true);
-        fbDrawQuadCurve(fb, 74, 21 + browLift, 90, 15 + browLift, 106, 19 + browLift, 1, true);
+        fbDrawThickLine(fb, 21 + headX, 27 + headY, 54 + headX, 30 + headY, 1, true);
+        fbDrawQuadCurve(fb, 74 + headX, 21 + headY + browLift, 90 + headX, 15 + headY + browLift, 107 + headX, 19 + headY + browLift, 1, true);
     } else if (mood == FaceMood::Speak) {
         float bounceWave = std::sinf(now_ms * 0.014f) * 0.5f + 0.5f;
         int talkBounce = static_cast<int>(std::lroundf(bounceWave * 2.5f));
-        fbDrawQuadCurve(fb, 22, 22 + browLift - talkBounce, 38, 17 + browLift - talkBounce, 53, 22 + browLift - talkBounce, 1, true);
-        fbDrawQuadCurve(fb, 75, 22 + browLift - talkBounce, 90, 17 + browLift - talkBounce, 106, 22 + browLift - talkBounce, 1, true);
+        fbDrawQuadCurve(fb, 21 + headX, 22 + headY + browLift - talkBounce, 38 + headX, 17 + headY + browLift - talkBounce, 54 + headX, 22 + headY + browLift - talkBounce, 1, true);
+        fbDrawQuadCurve(fb, 74 + headX, 22 + headY + browLift - talkBounce, 90 + headX, 17 + headY + browLift - talkBounce, 107 + headX, 22 + headY + browLift - talkBounce, 1, true);
     } else {
-        fbDrawThickLine(fb, 22, 20, 52, 28, 1, true);
-        fbDrawThickLine(fb, 76, 28, 106, 20, 1, true);
+        fbDrawThickLine(fb, 22 + headX, 20 + headY, 52 + headX, 28 + headY, 1, true);
+        fbDrawThickLine(fb, 76 + headX, 28 + headY, 106 + headX, 20 + headY, 1, true);
     }
 
     // 2. Augen & Pupillen
     float breath = (mood == FaceMood::Idle) ? std::sinf(now_ms * 0.003f) * 1.5f : 0.0f;
-    int offsetY = static_cast<int>(std::lroundf(breath));
+    int offsetY = static_cast<int>(std::lroundf(breath)) + headY;
 
-    drawEyeCustom(38, 50 + offsetY, mood == FaceMood::Think, px, py);
-    drawEyeCustom(90, 50 + offsetY, false, px, py);
+    drawEyeCustom(38 + headX, 50 + offsetY, mood == FaceMood::Think, px, py);
+    drawEyeCustom(90 + headX, 50 + offsetY, false, px, py);
 
     // 3. Mund
+    int mouthX = headX / 2;
+    int mouthY = headY / 2;
     if (mood == FaceMood::Idle) {
-        fbDrawQuadCurve(fb, 46, 88, 64, 98, 82, 88, 1, true);
+        fbDrawQuadCurve(fb, 46 + mouthX, 88 + mouthY, 64 + mouthX, 98 + mouthY, 82 + mouthX, 88 + mouthY, 1, true);
     } else if (mood == FaceMood::Listen) {
-        fbFillRoundRect(fb, 56, 89, 16, 10, 5, true);
-        fbFillRoundRect(fb, 59, 92, 10, 4, 2, false);
+        fbFillRoundRect(fb, 56 + mouthX, 89 + mouthY, 16, 10, 5, true);
+        fbFillRoundRect(fb, 59 + mouthX, 92 + mouthY, 10, 4, 2, false);
     } else if (mood == FaceMood::Think) {
-        fbDrawThickLine(fb, 50, 95, 78, 92, 1, true);
+        fbDrawThickLine(fb, 50 + mouthX, 95 + mouthY, 78 + mouthX, 92 + mouthY, 1, true);
     } else if (mood == FaceMood::Speak) {
         float amp = 0.25f + 0.70f * std::fabsf(std::sinf(now_ms * 0.015f) * std::cosf(now_ms * 0.006f));
         int mouthH = static_cast<int>(std::lroundf(5.0f + amp * 11.0f));
         int mouthW = static_cast<int>(std::lroundf(24.0f + amp * 12.0f));
         int r = std::min(5, mouthH / 2);
-        fbFillRoundRect(fb, 64 - mouthW / 2, 94 - mouthH / 2, mouthW, mouthH, r, true);
+        fbFillRoundRect(fb, 64 + mouthX - mouthW / 2, 94 + mouthY - mouthH / 2, mouthW, mouthH, r, true);
     } else {
-        fbDrawQuadCurve(fb, 48, 98, 64, 88, 80, 98, 1, true);
+        fbDrawQuadCurve(fb, 48 + mouthX, 98 + mouthY, 64 + mouthX, 88 + mouthY, 80 + mouthX, 98 + mouthY, 1, true);
     }
 }
 
@@ -443,7 +449,8 @@ static void FaceRenderTask(void* arg) {
         else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) mood = FaceMood::Think;
         else if (state == kDeviceStateFatalError) mood = FaceMood::Error;
 
-        if (p->track_active.load()) {
+        bool tracking_now = p->track_active.load();
+        if (tracking_now) {
             if (mood == FaceMood::Idle || mood == FaceMood::Listen || mood == FaceMood::Speak) {
                 target_gx = std::clamp(static_cast<float>(p->track_gx_milli.load()) / 1000.0f, -1.0f, 1.0f);
                 target_gy = std::clamp(static_cast<float>(p->track_gy_milli.load()) / 1000.0f, -1.0f, 1.0f);
@@ -463,8 +470,9 @@ static void FaceRenderTask(void* arg) {
             target_gy = 0.0f;
         }
 
-        gx += (target_gx - gx) * 0.25f;
-        gy += (target_gy - gy) * 0.25f;
+        float follow_alpha = tracking_now ? 0.55f : 0.22f;
+        gx += (target_gx - gx) * follow_alpha;
+        gy += (target_gy - gy) * follow_alpha;
 
         FunnyFace funny = FunnyFace::None;
         if (mood == FaceMood::Idle) {
@@ -511,22 +519,25 @@ static void CameraTrackTask(void* arg) {
     constexpr int GW = 32;
     constexpr int GH = 24;
     constexpr int N = GW * GH;
-    constexpr int HIST_LEN = 4;
+    constexpr int HIST_LEN = 5; // 5 * 40ms = 200ms Verlaufsfenster
     static uint8_t curr[N] = {};
     static uint8_t hist[HIST_LEN][N] = {};
     static uint8_t bg[N] = {};
 
     // Kurz warten, bis Auto-Exposure des Sensors eingeschwungen ist
-    vTaskDelay(pdMS_TO_TICKS(1500));
+    vTaskDelay(pdMS_TO_TICKS(1200));
 
-    if (!esp_camera_sensor_get()) {
+    sensor_t* sensor = esp_camera_sensor_get();
+    if (!sensor) {
         ESP_LOGW(TAG, "Keine Kamera erkannt - Augenverfolgung deaktiviert");
         vTaskDelete(nullptr);
         return;
     }
+    ESP_LOGI(TAG, "Kamera-Augenverfolgung aktiv (PID=0x%04x)", sensor->id.PID);
 
     int warmup_frames = 0;
     int hist_idx = 0;
+    int miss_count = 0;
     int64_t last_motion_ms = 0;
     float smooth_gx = 0.0f;
     float smooth_gy = 0.0f;
@@ -535,12 +546,12 @@ static void CameraTrackTask(void* arg) {
 
     while (true) {
         if (!p->face_mode.load()) {
-            vTaskDelay(pdMS_TO_TICKS(150));
+            vTaskDelay(pdMS_TO_TICKS(120));
             continue;
         }
 
         bool sampled = false;
-        if (!p->camera_lock || xSemaphoreTake(p->camera_lock, pdMS_TO_TICKS(20)) == pdTRUE) {
+        if (!p->camera_lock || xSemaphoreTake(p->camera_lock, pdMS_TO_TICKS(15)) == pdTRUE) {
             camera_fb_t* fb = esp_camera_fb_get();
             if (fb) {
                 size_t expected_len = static_cast<size_t>(fb->width) * static_cast<size_t>(fb->height) * 2U;
@@ -569,9 +580,13 @@ static void CameraTrackTask(void* arg) {
         }
 
         if (!sampled) {
-            vTaskDelay(pdMS_TO_TICKS(80));
+            if (++miss_count == 30) {
+                ESP_LOGW(TAG, "Kamera liefert aktuell keine RGB565-Frames fuer Tracking");
+            }
+            vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
+        miss_count = 0;
 
         if (warmup_frames < HIST_LEN) {
             std::memcpy(hist[warmup_frames], curr, N);
@@ -579,27 +594,27 @@ static void CameraTrackTask(void* arg) {
                 std::memcpy(bg, curr, N);
             }
             warmup_frames++;
-            vTaskDelay(pdMS_TO_TICKS(80));
+            vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
 
-        const uint8_t* prev = hist[hist_idx];
+        const uint8_t* prev_slow = hist[hist_idx]; // vor ~200ms (langsame Bewegungen)
+        const uint8_t* prev_fast = hist[(hist_idx + HIST_LEN - 2) % HIST_LEN]; // vor ~80ms (schnelle Reaktion)
 
         int sum_curr = 0, sum_prev = 0;
         for (int i = 0; i < N; i++) {
             sum_curr += curr[i];
-            sum_prev += prev[i];
+            sum_prev += prev_slow[i];
         }
         int mean_diff = std::abs(sum_curr - sum_prev) / N;
-        if (mean_diff > 40) {
-            // Extreme globale Lichtaenderung (z.B. Lampe an/aus) abwarten
+        if (mean_diff > 38) {
             for (int k = 0; k < HIST_LEN; k++) {
                 std::memcpy(hist[k], curr, N);
             }
             for (int i = 0; i < N; i++) {
                 bg[i] = static_cast<uint8_t>((static_cast<int>(bg[i]) * 7 + curr[i]) >> 3);
             }
-            vTaskDelay(pdMS_TO_TICKS(80));
+            vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
 
@@ -611,11 +626,13 @@ static void CameraTrackTask(void* arg) {
         for (int y = 1; y < GH - 1; y++) {
             for (int x = 1; x < GW - 1; x++) {
                 int idx = y * GW + x;
-                int dm = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(prev[idx]));
+                int dm_fast = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(prev_fast[idx]));
+                int dm_slow = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(prev_slow[idx]));
+                int dm = std::max(dm_fast, dm_slow);
                 int df = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(bg[idx]));
 
-                if (dm >= 7) {
-                    int w = dm - 4;
+                if (dm >= 6) {
+                    int w = dm - 3;
                     sum_mx += static_cast<int64_t>(x) * w;
                     sum_my += static_cast<int64_t>(y) * w;
                     sum_mw += w;
@@ -624,11 +641,11 @@ static void CameraTrackTask(void* arg) {
                     bg[idx] = static_cast<uint8_t>((static_cast<int>(bg[idx]) * 31 + curr[idx]) >> 5);
                 }
 
-                if (df >= 14) {
+                if (df >= 13) {
                     float dx_n = static_cast<float>(x) / (GW - 1.0f) - last_cx;
                     float dy_n = static_cast<float>(y) / (GH - 1.0f) - last_cy;
-                    if (dx_n * dx_n + dy_n * dy_n <= 0.20f) {
-                        int fw = df - 10;
+                    if (dx_n * dx_n + dy_n * dy_n <= 0.25f) {
+                        int fw = df - 9;
                         sum_fx += static_cast<int64_t>(x) * fw;
                         sum_fy += static_cast<int64_t>(y) * fw;
                         sum_fw += fw;
@@ -642,20 +659,20 @@ static void CameraTrackTask(void* arg) {
         hist_idx = (hist_idx + 1) % HIST_LEN;
         int64_t now_ms = esp_timer_get_time() / 1000LL;
 
-        if (motion_cells >= 3 && sum_mw >= 20) {
+        if (motion_cells >= 2 && sum_mw >= 14) {
             float cx = static_cast<float>(sum_mx) / (static_cast<float>(sum_mw) * (GW - 1.0f));
             float cy = static_cast<float>(sum_my) / (static_cast<float>(sum_mw) * (GH - 1.0f));
-            last_cx = last_cx * 0.50f + cx * 0.50f;
-            last_cy = last_cy * 0.50f + cy * 0.50f;
+            last_cx = last_cx * 0.25f + cx * 0.75f;
+            last_cy = last_cy * 0.25f + cy * 0.75f;
             last_motion_ms = now_ms;
-        } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 8000 && fg_cells >= 4 && sum_fw >= 45) {
+        } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500 && fg_cells >= 3 && sum_fw >= 35) {
             float fcx = static_cast<float>(sum_fx) / (static_cast<float>(sum_fw) * (GW - 1.0f));
             float fcy = static_cast<float>(sum_fy) / (static_cast<float>(sum_fw) * (GH - 1.0f));
-            last_cx = last_cx * 0.85f + fcx * 0.15f;
-            last_cy = last_cy * 0.85f + fcy * 0.15f;
+            last_cx = last_cx * 0.65f + fcx * 0.35f;
+            last_cy = last_cy * 0.65f + fcy * 0.35f;
         }
 
-        if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 8000) {
+        if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500) {
 #if CAMERA_TRACK_INVERT_X
             float raw_x = 0.5f - last_cx;
 #else
@@ -666,10 +683,10 @@ static void CameraTrackTask(void* arg) {
 #else
             float raw_y = last_cy - 0.5f;
 #endif
-            float tgx = std::clamp(raw_x * 2.8f, -1.0f, 1.0f);
-            float tgy = std::clamp(raw_y * 2.4f, -1.0f, 1.0f);
-            smooth_gx = smooth_gx * 0.50f + tgx * 0.50f;
-            smooth_gy = smooth_gy * 0.50f + tgy * 0.50f;
+            float tgx = std::clamp(raw_x * 4.2f, -1.0f, 1.0f);
+            float tgy = std::clamp(raw_y * 3.4f, -1.0f, 1.0f);
+            smooth_gx = smooth_gx * 0.30f + tgx * 0.70f;
+            smooth_gy = smooth_gy * 0.30f + tgy * 0.70f;
             p->track_gx_milli.store(static_cast<int>(std::lroundf(smooth_gx * 1000.0f)));
             p->track_gy_milli.store(static_cast<int>(std::lroundf(smooth_gy * 1000.0f)));
             p->track_active.store(true);
@@ -677,7 +694,7 @@ static void CameraTrackTask(void* arg) {
             p->track_active.store(false);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(80));
+        vTaskDelay(pdMS_TO_TICKS(40));
     }
 }
 
@@ -784,7 +801,7 @@ private:
         config.sccb_i2c_port = 1; // I2C_NUM_1 (OLED nutzt I2C_NUM_0)
         config.pin_pwdn = CAMERA_PIN_PWDN;
         config.pin_reset = CAMERA_PIN_RESET;
-        config.xclk_freq_hz = 10000000;
+        config.xclk_freq_hz = 16000000;
         config.pixel_format = PIXFORMAT_RGB565;
         config.frame_size = FRAMESIZE_QVGA;
         config.jpeg_quality = 12;
