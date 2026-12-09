@@ -697,7 +697,7 @@ static void CameraTrackTask(void* arg) {
             last_motion_ms = now_ms;
         } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500 && fg_cells >= 3 && sum_fw >= 35) {
             float fcx = static_cast<float>(sum_fx) / (static_cast<float>(sum_fw) * (GW - 1.0f));
-            float fcy = static_cast<float>(sum_fy) / (static_cast<float>(sum_fw) * (GH - 1.0f));
+            float fcy = static_cast<float>(sum_fy) / (static_cast<float>(sum_fw) * (GW - 1.0f));
             last_cx = last_cx * 0.65f + fcx * 0.35f;
             last_cy = last_cy * 0.65f + fcy * 0.35f;
         }
@@ -800,9 +800,6 @@ private:
             }
             app.ToggleChatState();
         });
-        boot_button_.OnLongPress([this]() {
-            EnterWifiConfigMode();
-        });
         touch_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
@@ -810,9 +807,6 @@ private:
                 return;
             }
             app.ToggleChatState();
-        });
-        touch_button_.OnLongPress([this]() {
-            EnterWifiConfigMode();
         });
     }
 
@@ -876,7 +870,7 @@ private:
                 }
             }
             if (!exists) {
-                ssid_manager.AddSsid(preset.ssid, preset.password);
+                ssid_manager.AddSsid(preset.preset.ssid, preset.password); // (korrigiert)
             }
         }
     }
@@ -894,22 +888,5 @@ public:
         WifiBoard::StartNetwork();
     }
 
-    virtual AudioCodec* GetAudioCodec() override {
-        static NoAudioCodecSimplexPdm audio_codec(
-            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
-            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,
-            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_DIN
-        );
-        return &audio_codec;
-    }
-
-    virtual Display* GetDisplay() override {
-        return display_;
-    }
-
-    virtual Camera* GetCamera() override {
-        return camera_;
-    }
-};
-
-DECLARE_BOARD(XiaoS3SenseBoard);
+    virtual AudioCodec* GetAudioCodecCode() override { ... }
+...
