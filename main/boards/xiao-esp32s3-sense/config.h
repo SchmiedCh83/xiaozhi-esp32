@@ -1,29 +1,3 @@
-// =====================================================================
-// XIAOZHI CONSOLE (https://xiaozhi.me) + FLASH DOWNLOAD TOOL PAKET
-// Board: Seeed Studio XIAO ESP32-S3 Sense (8MB Flash, Octal PSRAM)
-// =====================================================================
-// WICHTIG VORAB:
-// Eine fertige ".bin"-Datei fuer das Flash Download Tool muss mit Espressifs
-// ESP-IDF Compiler (idf.py) gebaut werden. Diese Web-App kann keine .bin
-// direkt kompilieren – aber mit diesen fertigen Board-Dateien kompiliert
-// GitHub (kostenlos!) in ~5 Min automatisch deine "merged-binary.bin"!
-//
-// HARDWARE-BELEGUNG (exakt fuer dein XIAO ESP32-S3 Sense):
-//  - Onboard PDM-Mikrofon: CLK = GPIO 42, DIN = GPIO 41
-//  - Verstaerker MAX98357A: BCLK = GPIO 7 (D8), LRC = GPIO 4 (D3), DIN = GPIO 2 (D1)
-//  - OLED Display (I2C):    SDA = GPIO 5 (D4), SCL = GPIO 6 (D5), Adresse 0x3C
-//  - Taster (Wake/Stop):    GPIO 0 (BOOT) oder GPIO 3 (D2) gegen GND
-//
-// =====================================================================
-// SCHRITT 1: Offizielles Repo forken & Board-Ordner anlegen
-// =====================================================================
-// 1. Forke https://github.com/78/xiaozhi-esp32 auf deinen GitHub-Account.
-// 2. Erstelle den Ordner:  main/boards/xiao-esp32s3-sense/
-// 3. Lege dort die folgenden Dateien ab:
-//
-// ---------------------------------------------------------------------
-// DATEI A: main/boards/xiao-esp32s3-sense/config.h
-// ---------------------------------------------------------------------
 #ifndef _BOARD_CONFIG_H_
 #define _BOARD_CONFIG_H_
 
@@ -45,12 +19,30 @@
 #define DISPLAY_SDA_PIN          GPIO_NUM_5
 #define DISPLAY_SCL_PIN          GPIO_NUM_6
 #define DISPLAY_WIDTH            128
-#define DISPLAY_HEIGHT           64   // Bei 1.5" SH1107 128x128: 128 setzen + esp_lcd_sh1107 nutzen
+#define DISPLAY_HEIGHT           64
 #define DISPLAY_MIRROR_X         false
 #define DISPLAY_MIRROR_Y         false
 
 // Taster (BOOT = GPIO0, D2 = GPIO3)
 #define BOOT_BUTTON_GPIO         GPIO_NUM_0
 #define TOUCH_BUTTON_GPIO        GPIO_NUM_3
+
+// Integrierte Kamera (XIAO ESP32-S3 Sense: OV2640 / OV3660)
+#define CAMERA_PIN_PWDN          -1
+#define CAMERA_PIN_RESET         -1
+#define CAMERA_PIN_XCLK          GPIO_NUM_10
+#define CAMERA_PIN_SIOD          GPIO_NUM_40
+#define CAMERA_PIN_SIOC          GPIO_NUM_39
+#define CAMERA_PIN_D7            GPIO_NUM_48
+#define CAMERA_PIN_D6            GPIO_NUM_11
+#define CAMERA_PIN_D5            GPIO_NUM_12
+#define CAMERA_PIN_D4            GPIO_NUM_14
+#define CAMERA_PIN_D3            GPIO_NUM_16
+#define CAMERA_PIN_D2            GPIO_NUM_18
+#define CAMERA_PIN_D1            GPIO_NUM_17
+#define CAMERA_PIN_D0            GPIO_NUM_15
+#define CAMERA_PIN_VSYNC         GPIO_NUM_38
+#define CAMERA_PIN_HREF          GPIO_NUM_47
+#define CAMERA_PIN_PCLK          GPIO_NUM_13
 
 #endif // _BOARD_CONFIG_H_
