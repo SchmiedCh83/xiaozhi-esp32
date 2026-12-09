@@ -510,8 +510,9 @@ static void CameraTrackTask(void* arg) {
     constexpr int GW = 32;
     constexpr int GH = 24;
     constexpr int N = GW * GH;
+    constexpr int HIST_LEN = 4;
     static uint8_t curr[N] = {};
-    static uint8_t prev[N] = {};
+    static uint8_t hist[HIST_LEN][N] = {};
     static uint8_t bg[N] = {};
 
     // Kurz warten, bis Auto-Exposure des Sensors eingeschwungen ist
@@ -523,7 +524,8 @@ static void CameraTrackTask(void* arg) {
         return;
     }
 
-    bool initialized = false;
+    int warmup_frames = 0;
+    int hist_idx = 0;
     int64_t last_motion_ms = 0;
     float smooth_gx = 0.0f;
     float smooth_gy = 0.0f;
@@ -566,17 +568,21 @@ static void CameraTrackTask(void* arg) {
         }
 
         if (!sampled) {
-            vTaskDelay(pdMS_TO_TICKS(90));
+            vTaskDelay(pdMS_TO_TICKS(80));
             continue;
         }
 
-        if (!initialized) {
-            std::memcpy(prev, curr, N);
-            std::memcpy(bg, curr, N);
-            initialized = true;
-            vTaskDelay(pdMS_TO_TICKS(90));
+        if (warmup_frames < HIST_LEN) {
+            std::memcpy(hist[warmup_frames], curr, N);
+            if (warmup_frames == 0) {
+                std::memcpy(bg, curr, N);
+            }
+            warmup_frames++;
+            vTaskDelay(pdMS_TO_TICKS(80));
             continue;
         }
+
+        const uint8_t* prev = hist[hist_idx];
 
         int sum_curr = 0, sum_prev = 0;
         for (int i = 0; i < N; i++) {
@@ -584,13 +590,15 @@ static void CameraTrackTask(void* arg) {
             sum_prev += prev[i];
         }
         int mean_diff = std::abs(sum_curr - sum_prev) / N;
-        if (mean_diff > 14) {
-            // Globale Helligkeits-/Belichtungsaenderung ignorieren
-            std::memcpy(prev, curr, N);
+        if (mean_diff > 40) {
+            // Extreme globale Lichtaenderung (z.B. Lampe an/aus) abwarten
+            for (int k = 0; k < HIST_LEN; k++) {
+                std::memcpy(hist[k], curr, N);
+            }
             for (int i = 0; i < N; i++) {
                 bg[i] = static_cast<uint8_t>((static_cast<int>(bg[i]) * 7 + curr[i]) >> 3);
             }
-            vTaskDelay(pdMS_TO_TICKS(90));
+            vTaskDelay(pdMS_TO_TICKS(80));
             continue;
         }
 
@@ -605,23 +613,23 @@ static void CameraTrackTask(void* arg) {
                 int dm = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(prev[idx]));
                 int df = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(bg[idx]));
 
-                if (dm >= 14) {
-                    int w = dm - 10;
-                    sum_mx += x * w;
-                    sum_my += y * w;
+                if (dm >= 7) {
+                    int w = dm - 4;
+                    sum_mx += static_cast<int64_t>(x) * w;
+                    sum_my += static_cast<int64_t>(y) * w;
                     sum_mw += w;
                     motion_cells++;
                 } else {
                     bg[idx] = static_cast<uint8_t>((static_cast<int>(bg[idx]) * 31 + curr[idx]) >> 5);
                 }
 
-                if (df >= 22) {
+                if (df >= 14) {
                     float dx_n = static_cast<float>(x) / (GW - 1.0f) - last_cx;
                     float dy_n = static_cast<float>(y) / (GH - 1.0f) - last_cy;
-                    if (dx_n * dx_n + dy_n * dy_n <= 0.16f) {
-                        int fw = df - 16;
-                        sum_fx += x * fw;
-                        sum_fy += y * fw;
+                    if (dx_n * dx_n + dy_n * dy_n <= 0.20f) {
+                        int fw = df - 10;
+                        sum_fx += static_cast<int64_t>(x) * fw;
+                        sum_fy += static_cast<int64_t>(y) * fw;
                         sum_fw += fw;
                         fg_cells++;
                     }
@@ -629,23 +637,24 @@ static void CameraTrackTask(void* arg) {
             }
         }
 
-        std::memcpy(prev, curr, N);
+        std::memcpy(hist[hist_idx], curr, N);
+        hist_idx = (hist_idx + 1) % HIST_LEN;
         int64_t now_ms = esp_timer_get_time() / 1000LL;
 
-        if (motion_cells >= 4 && sum_mw >= 70) {
+        if (motion_cells >= 3 && sum_mw >= 20) {
             float cx = static_cast<float>(sum_mx) / (static_cast<float>(sum_mw) * (GW - 1.0f));
             float cy = static_cast<float>(sum_my) / (static_cast<float>(sum_mw) * (GH - 1.0f));
-            last_cx = last_cx * 0.55f + cx * 0.45f;
-            last_cy = last_cy * 0.55f + cy * 0.45f;
+            last_cx = last_cx * 0.50f + cx * 0.50f;
+            last_cy = last_cy * 0.50f + cy * 0.50f;
             last_motion_ms = now_ms;
-        } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500 && fg_cells >= 8 && sum_fw >= 120) {
+        } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 8000 && fg_cells >= 4 && sum_fw >= 45) {
             float fcx = static_cast<float>(sum_fx) / (static_cast<float>(sum_fw) * (GW - 1.0f));
             float fcy = static_cast<float>(sum_fy) / (static_cast<float>(sum_fw) * (GH - 1.0f));
             last_cx = last_cx * 0.85f + fcx * 0.15f;
             last_cy = last_cy * 0.85f + fcy * 0.15f;
         }
 
-        if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500) {
+        if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 8000) {
 #if CAMERA_TRACK_INVERT_X
             float raw_x = 0.5f - last_cx;
 #else
@@ -656,10 +665,10 @@ static void CameraTrackTask(void* arg) {
 #else
             float raw_y = last_cy - 0.5f;
 #endif
-            float tgx = std::clamp(raw_x * 2.4f, -1.0f, 1.0f);
-            float tgy = std::clamp(raw_y * 2.2f, -1.0f, 1.0f);
-            smooth_gx = smooth_gx * 0.55f + tgx * 0.45f;
-            smooth_gy = smooth_gy * 0.55f + tgy * 0.45f;
+            float tgx = std::clamp(raw_x * 2.8f, -1.0f, 1.0f);
+            float tgy = std::clamp(raw_y * 2.4f, -1.0f, 1.0f);
+            smooth_gx = smooth_gx * 0.50f + tgx * 0.50f;
+            smooth_gy = smooth_gy * 0.50f + tgy * 0.50f;
             p->track_gx_milli.store(static_cast<int>(std::lroundf(smooth_gx * 1000.0f)));
             p->track_gy_milli.store(static_cast<int>(std::lroundf(smooth_gy * 1000.0f)));
             p->track_active.store(true);
@@ -667,7 +676,7 @@ static void CameraTrackTask(void* arg) {
             p->track_active.store(false);
         }
 
-        vTaskDelay(pdMS_TO_TICKS(90));
+        vTaskDelay(pdMS_TO_TICKS(80));
     }
 }
 
@@ -774,7 +783,7 @@ private:
         config.sccb_i2c_port = 1; // I2C_NUM_1 (OLED nutzt I2C_NUM_0)
         config.pin_pwdn = CAMERA_PIN_PWDN;
         config.pin_reset = CAMERA_PIN_RESET;
-        config.xclk_freq_hz = 20000000;
+        config.xclk_freq_hz = 10000000;
         config.pixel_format = PIXFORMAT_RGB565;
         config.frame_size = FRAMESIZE_QVGA;
         config.jpeg_quality = 12;
@@ -783,7 +792,7 @@ private:
         config.grab_mode = CAMERA_GRAB_LATEST;
 
         camera_ = new TrackableEsp32Camera(config, camera_lock_);
-        xTaskCreate(CameraTrackTask, "cam_track", 4096, reinterpret_cast<Sh1107Panel*>(panel_), 2, nullptr);
+        xTaskCreate(CameraTrackTask, "cam_track", 6144, reinterpret_cast<Sh1107Panel*>(panel_), 2, nullptr);
     }
 
 public:
