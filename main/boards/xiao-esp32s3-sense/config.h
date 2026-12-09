@@ -19,7 +19,7 @@
 #define DISPLAY_SDA_PIN          GPIO_NUM_5
 #define DISPLAY_SCL_PIN          GPIO_NUM_6
 #define DISPLAY_WIDTH            128
-#define DISPLAY_HEIGHT           64
+#define DISPLAY_HEIGHT           64   // OledDisplay UI nutzt 128x64 (wird auf 128x128 SH1107 mittig dargestellt)
 #define DISPLAY_MIRROR_X         false
 #define DISPLAY_MIRROR_Y         false
 
@@ -44,5 +44,9 @@
 #define CAMERA_PIN_VSYNC         GPIO_NUM_38
 #define CAMERA_PIN_HREF          GPIO_NUM_47
 #define CAMERA_PIN_PCLK          GPIO_NUM_13
+
+// Blickverfolgung per Kamera (1 = spiegeln/invertieren, 0 = normal)
+#define CAMERA_TRACK_INVERT_X    1
+#define CAMERA_TRACK_INVERT_Y    0
 
 #endif // _BOARD_CONFIG_H_
