@@ -200,7 +200,7 @@ static esp_err_t esp_lcd_new_panel_sh1107_128x128(esp_lcd_panel_io_handle_t io, 
 
 // ================= 128x128 BOT-GESICHT RENDERER =================
 enum class FaceMood { Idle, Listen, Think, Speak, Error };
-enum class FunnyFace { None = 0, WinkTongue = 1, CrossEyed = 2, HappyLaugh = 3, GoofySurprise = 4 };
+enum class FunnyFace { None = 0, WinkTongue = 1, CrossEyed = 2, HappyLaugh = 3, GoofySurprise = 4, MiniPong = 5 };
 
 static inline void fbSetPixel(uint8_t* fb, int x, int y, bool on) {
     if (x < 0 || x >= 128 || y < 0 || y >= 128) return;
@@ -282,7 +282,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         fbFillCircle(fb, cx + eyePx - 2, cy + clampedPy - 2, 2, true);
     };
 
-    // Lustige Standby-Grimassen (nur im Idle-Modus)
+    // Lustige Standby-Grimassen & Mini-Games (nur im Idle-Modus)
     if (mood == FaceMood::Idle && funny != FunnyFace::None) {
         if (funny == FunnyFace::WinkTongue) {
             fbDrawQuadCurve(fb, 20, 21, 38, 13, 54, 21, 1, true);
@@ -308,7 +308,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillRoundRect(fb, 42, 83, 44, 23, 10, true);
             fbFillRoundRect(fb, 40, 78, 48, 10, 0, false);
             fbDrawThickLine(fb, 43, 88, 85, 88, 1, true);
-        } else {
+        } else if (funny == FunnyFace::GoofySurprise) {
             // GoofySurprise: Ein riesiges Auge, ein kleines Auge, Pfeif-Schnute
             fbDrawQuadCurve(fb, 20, 15, 38, 8, 54, 16, 1, true);
             fbDrawThickLine(fb, 75, 29, 106, 27, 1, true);
@@ -320,6 +320,26 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillCircle(fb, 88, 51, 1, true);
             fbFillRoundRect(fb, 66, 86, 16, 16, 8, true);
             fbFillRoundRect(fb, 70, 90, 8, 8, 4, false);
+        } else {
+            // MiniPong: Bot spielt eine Runde Ping Pong mit sich selbst auf dem Display!
+            float t = static_cast<float>(now_ms % 3200LL) / 3200.0f;
+            int ballX = static_cast<int>(20.0f + t * 88.0f);
+            int ballY = static_cast<int>(30.0f + std::fabsf(std::sinf(t * 3.14159f * 3.0f)) * 68.0f);
+            int paddleLY = std::clamp(ballY - 10, 10, 96);
+            int paddleRY = std::clamp(ballY - 8, 10, 96);
+            // Netz in der Mitte gestrichelt
+            for (int y = 10; y < 118; y += 8) {
+                fbSetPixel(fb, 64, y, true);
+                fbSetPixel(fb, 64, y + 1, true);
+            }
+            // Linke und rechte Paddle
+            fbFillRoundRect(fb, 8, paddleLY, 4, 22, 2, true);
+            fbFillRoundRect(fb, 116, paddleRY, 4, 22, 2, true);
+            // Ball
+            fbFillCircle(fb, ballX, ballY, 3, true);
+            // Score-Anzeige (Augen-Simulator)
+            fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
+            fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
         }
         return;
     }
@@ -476,11 +496,21 @@ static void FaceRenderTask(void* arg) {
 
         FunnyFace funny = FunnyFace::None;
         if (mood == FaceMood::Idle) {
-            constexpr int64_t period_ms = 18000LL;
-            int64_t cycle_pos = now_ms % period_ms;
-            if (cycle_pos >= 15200LL && cycle_pos < 17600LL) {
-                int variant = static_cast<int>((now_ms / period_ms) % 4LL);
-                funny = static_cast<FunnyFace>(variant + 1);
+            // Nach 60 Sekunden (1 Min) Inaktivitaet fuer 25 Sekunden Mini-Pong spielen
+            static int64_t idle_start_ms = 0;
+            if (gx != 0.0f || gy != 0.0f || state != kDeviceStateIdle) {
+                // Bei Bewegung oder Aktivitaet Timer zuruecksetzen
+                idle_start_ms = now_ms;
+            }
+            if (idle_start_ms == 0) {
+                idle_start_ms = now_ms;
+            }
+            int64_t idle_duration = now_ms - idle_start_ms;
+            if (idle_duration >= 60000LL && idle_duration < 85000LL) {
+                funny = FunnyFace::MiniPong;
+            } else if (idle_duration >= 85000LL) {
+                // Nach dem Spiel Timer zuruecksetzen, damit es spaeter wieder nach 1 Min losgeht
+                idle_start_ms = now_ms;
             }
         }
 
