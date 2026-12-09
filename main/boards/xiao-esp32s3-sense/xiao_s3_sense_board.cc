@@ -7,20 +7,32 @@
 
 #include <esp_log.h>
 #include <esp_err.h>
+#include <esp_timer.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_interface.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/semphr.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 
 #define TAG "XiaoS3SenseBoard"
 
 struct Sh1107Panel {
     esp_lcd_panel_t base;
     esp_lcd_panel_io_handle_t io;
+    SemaphoreHandle_t io_mutex;
     int x_gap;
     int y_gap;
     uint8_t mirror_x_cmd;
     uint8_t mirror_y_cmd;
+    std::atomic<bool> face_mode{true};
 };
 
 static esp_err_t sh1107_tx_cmd(esp_lcd_panel_io_handle_t io, uint8_t cmd) {
@@ -31,12 +43,28 @@ static esp_err_t sh1107_tx_cmd2(esp_lcd_panel_io_handle_t io, uint8_t cmd, uint8
     return esp_lcd_panel_io_tx_param(io, cmd, &arg, 1);
 }
 
+static esp_err_t sh1107_clear_all(Sh1107Panel* p) {
+    uint8_t zeros[128] = {};
+    for (uint8_t page = 0; page < 16; page++) {
+        uint8_t col_cmds[2] = {0x00, 0x10};
+        esp_err_t err = esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
+        if (err != ESP_OK) return err;
+        err = esp_lcd_panel_io_tx_color(p->io, -1, zeros, sizeof(zeros));
+        if (err != ESP_OK) return err;
+    }
+    return ESP_OK;
+}
+
 static esp_err_t sh1107_reset(esp_lcd_panel_t* panel) {
     return ESP_OK;
 }
 
 static esp_err_t sh1107_del(esp_lcd_panel_t* panel) {
-    delete reinterpret_cast<Sh1107Panel*>(panel);
+    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
+    if (p->io_mutex) {
+        vSemaphoreDelete(p->io_mutex);
+    }
+    delete p;
     return ESP_OK;
 }
 
@@ -50,7 +78,7 @@ static esp_err_t sh1107_init(esp_lcd_panel_t* panel) {
     sh1107_tx_cmd(io, 0x20);        // Page Addressing Mode (SH1107!)
     sh1107_tx_cmd(io, p->mirror_x_cmd);
     sh1107_tx_cmd(io, p->mirror_y_cmd);
-    sh1107_tx_cmd2(io, 0xA8, 0x7F); // Multiplex Ratio = 128 (fuer 128x128)
+    sh1107_tx_cmd2(io, 0xA8, 0x7F); // Multiplex Ratio = 128 (128x128)
     sh1107_tx_cmd2(io, 0xD3, 0x00); // Display Offset = 0
     sh1107_tx_cmd2(io, 0xD5, 0x51); // Clock Divide
     sh1107_tx_cmd2(io, 0xD9, 0x22); // Pre-charge
@@ -59,20 +87,15 @@ static esp_err_t sh1107_init(esp_lcd_panel_t* panel) {
     sh1107_tx_cmd(io, 0xA4);        // Resume to RAM
     sh1107_tx_cmd(io, 0xA6);        // Normal Display
 
-    uint8_t zeros[128] = {};
-    for (uint8_t page = 0; page < 16; page++) {
-        uint8_t col_cmds[2] = {0x00, 0x10};
-        esp_err_t err = esp_lcd_panel_io_tx_param(io, 0xB0 | page, col_cmds, 2);
-        if (err != ESP_OK) return err;
-        err = esp_lcd_panel_io_tx_color(io, -1, zeros, sizeof(zeros));
-        if (err != ESP_OK) return err;
-    }
-    return ESP_OK;
+    return sh1107_clear_all(p);
 }
 
 static esp_err_t sh1107_draw_bitmap(esp_lcd_panel_t* panel, int x_start, int y_start, int x_end, int y_end, const void* color_data) {
     if (x_end <= x_start || y_end <= y_start) return ESP_OK;
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
+    if (p->face_mode.load()) return ESP_OK; // 128x128 Bot-Gesicht hat Vorrang
+
+    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
 
     int col = x_start + p->x_gap;
     int row_len = x_end - x_start;
@@ -80,27 +103,33 @@ static esp_err_t sh1107_draw_bitmap(esp_lcd_panel_t* panel, int x_start, int y_s
     uint8_t page_end = static_cast<uint8_t>((y_end - 1) / 8);
     const uint8_t* ptr = static_cast<const uint8_t*>(color_data);
 
+    esp_err_t err = ESP_OK;
     for (uint8_t page = page_start; page <= page_end; page++) {
-        uint8_t hw_page = static_cast<uint8_t>((page + 4) & 0x0F); // 64px UI mittig auf 128px SH1107
+        uint8_t hw_page = static_cast<uint8_t>((page + 4) & 0x0F);
         uint8_t col_cmds[2] = {
             static_cast<uint8_t>(0x00 | (col & 0x0F)),
             static_cast<uint8_t>(0x10 | ((col >> 4) & 0x0F)),
         };
-        esp_err_t err = esp_lcd_panel_io_tx_param(p->io, 0xB0 | hw_page, col_cmds, 2);
-        if (err != ESP_OK) return err;
+        err = esp_lcd_panel_io_tx_param(p->io, 0xB0 | hw_page, col_cmds, 2);
+        if (err != ESP_OK) break;
         err = esp_lcd_panel_io_tx_color(p->io, -1, ptr, row_len);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) break;
         ptr += row_len;
     }
-    return ESP_OK;
+
+    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+    return err;
 }
 
 static esp_err_t sh1107_mirror(esp_lcd_panel_t* panel, bool mirror_x, bool mirror_y) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
+    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
     p->mirror_x_cmd = mirror_x ? 0xA1 : 0xA0;
     p->mirror_y_cmd = mirror_y ? 0xC8 : 0xC0;
     sh1107_tx_cmd(p->io, p->mirror_x_cmd);
-    return sh1107_tx_cmd(p->io, p->mirror_y_cmd);
+    esp_err_t err = sh1107_tx_cmd(p->io, p->mirror_y_cmd);
+    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+    return err;
 }
 
 static esp_err_t sh1107_swap_xy(esp_lcd_panel_t* panel, bool swap_axes) {
@@ -116,19 +145,27 @@ static esp_err_t sh1107_set_gap(esp_lcd_panel_t* panel, int x_gap, int y_gap) {
 
 static esp_err_t sh1107_invert_color(esp_lcd_panel_t* panel, bool invert) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    return sh1107_tx_cmd(p->io, invert ? 0xA7 : 0xA6);
+    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+    esp_err_t err = sh1107_tx_cmd(p->io, invert ? 0xA7 : 0xA6);
+    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+    return err;
 }
 
 static esp_err_t sh1107_disp_on_off(esp_lcd_panel_t* panel, bool on_off) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    return sh1107_tx_cmd(p->io, on_off ? 0xAF : 0xAE);
+    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+    esp_err_t err = sh1107_tx_cmd(p->io, on_off ? 0xAF : 0xAE);
+    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+    return err;
 }
 
 static esp_err_t esp_lcd_new_panel_sh1107_128x128(esp_lcd_panel_io_handle_t io, esp_lcd_panel_handle_t* ret_panel) {
     auto* p = new Sh1107Panel();
     p->io = io;
+    p->io_mutex = xSemaphoreCreateMutex();
     p->mirror_x_cmd = 0xA0;
     p->mirror_y_cmd = 0xC0;
+    p->face_mode.store(true);
     p->base.reset = sh1107_reset;
     p->base.init = sh1107_init;
     p->base.del = sh1107_del;
@@ -140,6 +177,250 @@ static esp_err_t esp_lcd_new_panel_sh1107_128x128(esp_lcd_panel_io_handle_t io, 
     p->base.disp_on_off = sh1107_disp_on_off;
     *ret_panel = &p->base;
     return ESP_OK;
+}
+
+// ================= 128x128 BOT-GESICHT RENDERER =================
+enum class FaceMood { Idle, Listen, Think, Speak, Error };
+
+static inline void fbSetPixel(uint8_t* fb, int x, int y, bool on) {
+    if (x < 0 || x >= 128 || y < 0 || y >= 128) return;
+    uint8_t mask = static_cast<uint8_t>(1U << (y & 7));
+    uint8_t& cell = fb[(y >> 3) * 128 + x];
+    if (on) cell |= mask;
+    else cell &= static_cast<uint8_t>(~mask);
+}
+
+static void fbFillCircle(uint8_t* fb, int cx, int cy, int r, bool on) {
+    int r2 = r * r;
+    for (int dy = -r; dy <= r; dy++) {
+        for (int dx = -r; dx <= r; dx++) {
+            if (dx * dx + dy * dy <= r2) {
+                fbSetPixel(fb, cx + dx, cy + dy, on);
+            }
+        }
+    }
+}
+
+static void fbFillRoundRect(uint8_t* fb, int x, int y, int w, int h, int r, bool on) {
+    r = std::min(r, std::min(w / 2, h / 2));
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            bool inside = true;
+            if (i < r && j < r) {
+                int dx = r - 1 - i, dy = r - 1 - j;
+                inside = (dx * dx + dy * dy <= r * r);
+            } else if (i >= w - r && j < r) {
+                int dx = i - (w - r), dy = r - 1 - j;
+                inside = (dx * dx + dy * dy <= r * r);
+            } else if (i < r && j >= h - r) {
+                int dx = r - 1 - i, dy = j - (h - r);
+                inside = (dx * dx + dy * dy <= r * r);
+            } else if (i >= w - r && j >= h - r) {
+                int dx = i - (w - r), dy = j - (h - r);
+                inside = (dx * dx + dy * dy <= r * r);
+            }
+            if (inside) fbSetPixel(fb, x + i, y + j, on);
+        }
+    }
+}
+
+static void fbDrawThickLine(uint8_t* fb, int x0, int y0, int x1, int y1, int r, bool on) {
+    int steps = std::max(1, std::max(std::abs(x1 - x0), std::abs(y1 - y0)));
+    for (int i = 0; i <= steps; i++) {
+        float t = static_cast<float>(i) / static_cast<float>(steps);
+        int x = static_cast<int>(std::lroundf(x0 + (x1 - x0) * t));
+        int y = static_cast<int>(std::lroundf(y0 + (y1 - y0) * t));
+        fbFillCircle(fb, x, y, r, on);
+    }
+}
+
+static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1, int y1, int r, bool on) {
+    const int steps = 24;
+    for (int i = 0; i <= steps; i++) {
+        float t = static_cast<float>(i) / static_cast<float>(steps);
+        float u = 1.0f - t;
+        int x = static_cast<int>(std::lroundf(u * u * x0 + 2.0f * u * t * cx + t * t * x1));
+        int y = static_cast<int>(std::lroundf(u * u * y0 + 2.0f * u * t * cy + t * t * y1));
+        fbFillCircle(fb, x, y, r, on);
+    }
+}
+
+static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, float gx, float gy, bool blinking, int64_t now_ms) {
+    std::memset(fb, 0, 128 * 16);
+
+    int px = static_cast<int>(std::lroundf(std::clamp(gx, -1.0f, 1.0f) * 7.0f));
+    int py = static_cast<int>(std::lroundf(std::clamp(gy, -1.0f, 1.0f) * 6.0f));
+    int browLift = static_cast<int>(std::lroundf(std::clamp(gy, -1.0f, 1.0f) * 3.0f));
+
+    // 1. Augenbrauen
+    if (mood == FaceMood::Idle) {
+        fbDrawQuadCurve(fb, 22, 24 + browLift, 38, 19 + browLift, 53, 24 + browLift, 1, true);
+        fbDrawQuadCurve(fb, 75, 24 + browLift, 90, 19 + browLift, 106, 24 + browLift, 1, true);
+    } else if (mood == FaceMood::Listen) {
+        fbDrawQuadCurve(fb, 21, 19 + browLift, 38, 13 + browLift, 54, 19 + browLift, 1, true);
+        fbDrawQuadCurve(fb, 74, 19 + browLift, 90, 13 + browLift, 107, 19 + browLift, 1, true);
+    } else if (mood == FaceMood::Think) {
+        fbDrawThickLine(fb, 22, 27, 54, 30, 1, true);
+        fbDrawQuadCurve(fb, 74, 21 + browLift, 90, 15 + browLift, 106, 19 + browLift, 1, true);
+    } else if (mood == FaceMood::Speak) {
+        float bounceWave = std::sinf(now_ms * 0.014f) * 0.5f + 0.5f;
+        int talkBounce = static_cast<int>(std::lroundf(bounceWave * 2.5f));
+        fbDrawQuadCurve(fb, 22, 22 + browLift - talkBounce, 38, 17 + browLift - talkBounce, 53, 22 + browLift - talkBounce, 1, true);
+        fbDrawQuadCurve(fb, 75, 22 + browLift - talkBounce, 90, 17 + browLift - talkBounce, 106, 22 + browLift - talkBounce, 1, true);
+    } else {
+        fbDrawThickLine(fb, 22, 20, 52, 28, 1, true);
+        fbDrawThickLine(fb, 76, 28, 106, 20, 1, true);
+    }
+
+    // 2. Augen & Pupillen
+    float breath = (mood == FaceMood::Idle) ? std::sinf(now_ms * 0.003f) * 1.5f : 0.0f;
+    int offsetY = static_cast<int>(std::lroundf(breath));
+
+    auto drawEye = [&](int cx, int cy, bool halfOpen) {
+        if (blinking) {
+            fbFillRoundRect(fb, cx - 16, cy - 2, 32, 4, 2, true);
+            return;
+        }
+        int w = 30;
+        int h = (mood == FaceMood::Error) ? 14 : 30;
+        fbFillRoundRect(fb, cx - w / 2, cy - h / 2, w, h, (mood == FaceMood::Error) ? 5 : 9, true);
+
+        int clampedPy = halfOpen ? std::clamp(py, -2, 2) : py;
+        fbFillCircle(fb, cx + px, cy + clampedPy, 7, false);
+        fbFillCircle(fb, cx + px - 2, cy + clampedPy - 2, 2, true);
+    };
+
+    drawEye(38, 50 + offsetY, mood == FaceMood::Think);
+    drawEye(90, 50 + offsetY, false);
+
+    // 3. Mund
+    if (mood == FaceMood::Idle) {
+        fbDrawQuadCurve(fb, 46, 88, 64, 98, 82, 88, 1, true);
+    } else if (mood == FaceMood::Listen) {
+        fbFillRoundRect(fb, 56, 89, 16, 10, 5, true);
+        fbFillRoundRect(fb, 59, 92, 10, 4, 2, false);
+    } else if (mood == FaceMood::Think) {
+        fbDrawThickLine(fb, 50, 95, 78, 92, 1, true);
+    } else if (mood == FaceMood::Speak) {
+        float amp = 0.25f + 0.70f * std::fabsf(std::sinf(now_ms * 0.015f) * std::cosf(now_ms * 0.006f));
+        int mouthH = static_cast<int>(std::lroundf(5.0f + amp * 11.0f));
+        int mouthW = static_cast<int>(std::lroundf(24.0f + amp * 12.0f));
+        int r = std::min(5, mouthH / 2);
+        fbFillRoundRect(fb, 64 - mouthW / 2, 94 - mouthH / 2, mouthW, mouthH, r, true);
+    } else {
+        fbDrawQuadCurve(fb, 48, 98, 64, 88, 80, 98, 1, true);
+    }
+}
+
+static void FaceRenderTask(void* arg) {
+    auto* p = reinterpret_cast<Sh1107Panel*>(arg);
+    static uint8_t fb[128 * 16] = {};
+    static uint8_t prev_fb[128 * 16] = {};
+    bool force_full = true;
+    bool was_face_mode = true;
+
+    float gx = 0.0f, gy = 0.0f;
+    float target_gx = 0.0f, target_gy = 0.0f;
+    int64_t last_blink_ms = 0;
+    int64_t last_gaze_ms = 0;
+    int gaze_step = 0;
+
+    static const float gaze_points[][2] = {
+        { 0.0f,  0.0f},
+        {-0.45f, -0.10f},
+        { 0.0f,  0.0f},
+        { 0.45f, -0.10f},
+        { 0.0f,  0.20f},
+    };
+
+    renderBotFaceFrame(fb, FaceMood::Idle, 0.0f, 0.0f, false, 0);
+    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+    for (uint8_t page = 0; page < 16; page++) {
+        uint8_t col_cmds[2] = {0x00, 0x10};
+        esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
+        esp_lcd_panel_io_tx_color(p->io, -1, fb + page * 128, 128);
+    }
+    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+    std::memcpy(prev_fb, fb, sizeof(fb));
+    force_full = false;
+
+    vTaskDelay(pdMS_TO_TICKS(350));
+
+    while (true) {
+        int64_t now_ms = esp_timer_get_time() / 1000LL;
+        auto state = Application::GetInstance().GetDeviceState();
+
+        bool want_face = (state != kDeviceStateWifiConfiguring &&
+                          state != kDeviceStateActivating &&
+                          state != kDeviceStateUpgrading);
+
+        if (!want_face) {
+            if (was_face_mode) {
+                if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+                sh1107_clear_all(p);
+                if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+                p->face_mode.store(false);
+                was_face_mode = false;
+                force_full = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
+        if (!was_face_mode) {
+            p->face_mode.store(true);
+            was_face_mode = true;
+            force_full = true;
+        }
+
+        FaceMood mood = FaceMood::Idle;
+        if (state == kDeviceStateListening) mood = FaceMood::Listen;
+        else if (state == kDeviceStateSpeaking) mood = FaceMood::Speak;
+        else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) mood = FaceMood::Think;
+        else if (state == kDeviceStateFatalError) mood = FaceMood::Error;
+
+        if (mood == FaceMood::Idle) {
+            if (now_ms - last_gaze_ms > 2800) {
+                gaze_step = (gaze_step + 1) % 5;
+                target_gx = gaze_points[gaze_step][0];
+                target_gy = gaze_points[gaze_step][1];
+                last_gaze_ms = now_ms;
+            }
+        } else {
+            target_gx = 0.0f;
+            target_gy = 0.0f;
+        }
+
+        gx += (target_gx - gx) * 0.20f;
+        gy += (target_gy - gy) * 0.20f;
+
+        bool blinking = false;
+        if (mood == FaceMood::Idle) {
+            int64_t since_blink = now_ms - last_blink_ms;
+            if (since_blink >= 3800 && since_blink < 3940) {
+                blinking = true;
+            } else if (since_blink >= 3940) {
+                last_blink_ms = now_ms;
+            }
+        }
+
+        renderBotFaceFrame(fb, mood, gx, gy, blinking, now_ms);
+
+        for (uint8_t page = 0; page < 16; page++) {
+            const uint8_t* row = fb + page * 128;
+            if (force_full || std::memcmp(row, prev_fb + page * 128, 128) != 0) {
+                if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+                uint8_t col_cmds[2] = {0x00, 0x10};
+                esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
+                esp_lcd_panel_io_tx_color(p->io, -1, row, 128);
+                if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+                std::memcpy(prev_fb + page * 128, row, 128);
+            }
+        }
+        force_full = false;
+
+        vTaskDelay(pdMS_TO_TICKS(40));
+    }
 }
 
 class XiaoS3SenseBoard : public WifiBoard {
@@ -183,6 +464,8 @@ private:
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+
+        xTaskCreate(FaceRenderTask, "bot_face", 6144, reinterpret_cast<Sh1107Panel*>(panel_), 3, nullptr);
     }
 
     void InitializeButtons() {
