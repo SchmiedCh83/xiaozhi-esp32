@@ -46,8 +46,8 @@
 #define DISPLAY_SCL_PIN          GPIO_NUM_6
 #define DISPLAY_WIDTH            128
 #define DISPLAY_HEIGHT           64   // Bei 1.5" SH1107 128x128: 128 setzen + esp_lcd_sh1107 nutzen
-#define DISPLAY_MIRROR_X         true
-#define DISPLAY_MIRROR_Y         true
+#define DISPLAY_MIRROR_X         false
+#define DISPLAY_MIRROR_Y         false
 
 // Taster (BOOT = GPIO0, D2 = GPIO3)
 #define BOOT_BUTTON_GPIO         GPIO_NUM_0
