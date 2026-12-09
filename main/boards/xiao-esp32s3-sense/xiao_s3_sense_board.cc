@@ -770,8 +770,19 @@ private:
             }
             app.ToggleChatState();
         });
+        boot_button_.OnLongPress([this]() {
+            ResetWifiConfiguration();
+        });
         touch_button_.OnClick([this]() {
-            Application::GetInstance().ToggleChatState();
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                EnterWifiConfigMode();
+                return;
+            }
+            app.ToggleChatState();
+        });
+        touch_button_.OnLongPress([this]() {
+            ResetWifiConfiguration();
         });
     }
 
