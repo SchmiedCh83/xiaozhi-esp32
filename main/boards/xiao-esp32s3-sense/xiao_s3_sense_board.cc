@@ -1,4 +1,5 @@
 #include "wifi_board.h"
+#include <ssid_manager.h>
 #include "audio/codecs/no_audio_codec.h"
 #include "display/oled_display.h"
 #include "esp32_camera.h"
@@ -795,12 +796,44 @@ private:
         xTaskCreate(CameraTrackTask, "cam_track", 6144, reinterpret_cast<Sh1107Panel*>(panel_), 2, nullptr);
     }
 
+    void EnsurePresetWifiCredentials() {
+        struct WifiPreset {
+            const char* ssid;
+            const char* password;
+        };
+        static constexpr WifiPreset presets[] = {
+            {"1. FC Union Berlin", "4825794708509740"},
+            {"S26 von Christian", "PA TY 320"},
+            {"FRITZ!Box 7590 NR", "67166544894750629772"},
+        };
+
+        auto& ssid_manager = SsidManager::GetInstance();
+        const auto& saved = ssid_manager.GetSsidList();
+        for (const auto& preset : presets) {
+            bool exists = false;
+            for (const auto& item : saved) {
+                if (item.ssid == preset.ssid && item.password == preset.password) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                ssid_manager.AddSsid(preset.ssid, preset.password);
+            }
+        }
+    }
+
 public:
     XiaoS3SenseBoard() : boot_button_(BOOT_BUTTON_GPIO), touch_button_(TOUCH_BUTTON_GPIO) {
         InitializeDisplayI2c();
         InitializeOledDisplay();
         InitializeCamera();
         InitializeButtons();
+    }
+
+    virtual void StartNetwork() override {
+        EnsurePresetWifiCredentials();
+        WifiBoard::StartNetwork();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
