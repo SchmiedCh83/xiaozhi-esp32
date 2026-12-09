@@ -11,7 +11,7 @@ jobs:
         shell: bash
         run: |
           source /opt/esp/idf/export.sh
-          python3 scripts/build.py xiao-esp32s3-sense
+          python3 scripts/build.py xiao-esp32s3-sense --wake-word wn9_jarvis_tts
       - uses: actions/upload-artifact@v4
         with:
           name: xiao-esp32s3-sense-bin
