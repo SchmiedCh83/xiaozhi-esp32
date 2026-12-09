@@ -11,7 +11,9 @@
         "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y",
         "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/8m.csv\"",
         "CONFIG_OV2640_SUPPORT=y",
-        "CONFIG_OV3660_SUPPORT=y"
+        "CONFIG_OV3660_SUPPORT=y",
+        "CONFIG_SR_WN_WN9_NIHAOXIAOZHI_TTS=n",
+        "CONFIG_SR_WN_WN9_JARVIS_TTS=y"
       ]
     }
   ]
