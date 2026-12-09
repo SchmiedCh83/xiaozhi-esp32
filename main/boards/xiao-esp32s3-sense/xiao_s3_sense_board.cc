@@ -801,7 +801,7 @@ private:
             app.ToggleChatState();
         });
         boot_button_.OnLongPress([this]() {
-            ResetWifiConfiguration();
+            EnterWifiConfigMode();
         });
         touch_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -812,7 +812,7 @@ private:
             app.ToggleChatState();
         });
         touch_button_.OnLongPress([this]() {
-            ResetWifiConfiguration();
+            EnterWifiConfigMode();
         });
     }
 
