@@ -33,6 +33,7 @@ struct Sh1107Panel {
     int y_gap;
     uint8_t mirror_x_cmd;
     uint8_t mirror_y_cmd;
+    uint8_t top_left_byte = 0;
     std::atomic<bool> face_mode{true};
 };
 
@@ -94,9 +95,20 @@ static esp_err_t sh1107_init(esp_lcd_panel_t* panel) {
 static esp_err_t sh1107_draw_bitmap(esp_lcd_panel_t* panel, int x_start, int y_start, int x_end, int y_end, const void* color_data) {
     if (x_end <= x_start || y_end <= y_start) return ESP_OK;
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    if (p->face_mode.load()) return ESP_OK; // 128x128 Bot-Gesicht hat Vorrang
 
     if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+
+    if (p->face_mode.load()) {
+        // WICHTIG: esp_lvgl_port wartet auf on_color_trans_done (ausgeloest durch tx_color).
+        // Ohne diesen 1-Byte-Transfer blockiert lvgl_port_task dauerhaft mit gehaltenem Lock!
+        uint8_t col_cmds[2] = {0x00, 0x10};
+        esp_err_t err = esp_lcd_panel_io_tx_param(p->io, 0xB0, col_cmds, 2);
+        if (err == ESP_OK) {
+            err = esp_lcd_panel_io_tx_color(p->io, -1, &p->top_left_byte, 1);
+        }
+        if (p->io_mutex) xSemaphoreGive(p->io_mutex);
+        return err;
+    }
 
     int col = x_start + p->x_gap;
     int row_len = x_end - x_start;
@@ -334,8 +346,10 @@ static void FaceRenderTask(void* arg) {
         { 0.0f,  0.20f},
     };
 
+    // Erstes neutrales Bot-Gesicht sofort anzeigen, bevor Application-Singleton abgefragt wird
     renderBotFaceFrame(fb, FaceMood::Idle, 0.0f, 0.0f, false, 0);
     if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+    p->top_left_byte = fb[0];
     for (uint8_t page = 0; page < 16; page++) {
         uint8_t col_cmds[2] = {0x00, 0x10};
         esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
@@ -411,6 +425,7 @@ static void FaceRenderTask(void* arg) {
             const uint8_t* row = fb + page * 128;
             if (force_full || std::memcmp(row, prev_fb + page * 128, 128) != 0) {
                 if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+                if (page == 0) p->top_left_byte = row[0];
                 uint8_t col_cmds[2] = {0x00, 0x10};
                 esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
                 esp_lcd_panel_io_tx_color(p->io, -1, row, 128);
