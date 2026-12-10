@@ -1,840 +1,935 @@
-#include "wifi_board.h"
-#include <ssid_manager.h>
-#include "audio/codecs/no_audio_codec.h"
-#include "display/oled_display.h"
-#include "esp32_camera.h"
-#include "application.h"
-#include "button.h"
-#include "config.h"
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SH110X.h>
+#include <ArduinoJson.h>
+#include "esp_camera.h"
+#include "img_converters.h"
+#include "ESP_I2S.h"
+#include "driver/i2s_std.h"
+#include "driver/i2s_pdm.h"
+#include "mbedtls/base64.h"
+#include <math.h>
 
-#include <esp_log.h>
-#include <esp_err.h>
-#include <esp_timer.h>
-#include <esp_camera.h>
-#include <driver/i2c_master.h>
-#include <esp_lcd_panel_io.h>
-#include <esp_lcd_panel_ops.h>
-#include <esp_lcd_panel_interface.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-#include <freertos/semphr.h>
+// ================= WIFIKONFIGURATION (AUTO-FALLBACK) =================
+const char* WIFI_SSID        = "1. FC Union Berlin";
+const char* WIFI_PASSWORD    = "4825794708509740";
 
-#include <algorithm>
-#include <atomic>
-#include <cmath>
-#include <cstdlib>
-#include <cstring>
-#include <vector>
+const char* WIFI_SSID_2      = "S26 von Christian";
+const char* WIFI_PASSWORD_2  = "PA TY 320";
 
-#define TAG "XiaoS3SenseBoard"
+// WICHTIG: Trage hier deine App-URL oder den lokalen Relay-Server ein.
+const char* BOT_SERVER_BASE  = "https://jarvis-wzki.onrender.com";
 
-struct Sh1107Panel {
-    esp_lcd_panel_t base;
-    esp_lcd_panel_io_handle_t io;
-    SemaphoreHandle_t io_mutex;
-    SemaphoreHandle_t camera_lock = nullptr;
-    int x_gap;
-    int y_gap;
-    uint8_t mirror_x_cmd;
-    uint8_t mirror_y_cmd;
-    uint8_t top_left_byte = 0;
-    std::atomic<bool> face_mode{true};
-    std::atomic<int> track_gx_milli{0};
-    std::atomic<int> track_gy_milli{0};
-    std::atomic<bool> track_active{false};
-    std::atomic<int64_t> last_audio_output_ms{0};
+// Sprachausgabe-Einstellungen:
+const char* GEMINI_TTS_MODEL = "gemini-3.8-flash-tts";
+const char* TTS_VOICE        = "Kore";
+const char* TTS_STYLE        = "";
+
+// Kamera-Ausrichtung (0 = normal, 1 = gedreht/gespiegelt)
+#define CAM_VFLIP    0     
+#define CAM_HMIRROR  1     
+#define CAM_MIRROR_X true  
+
+// ================= PIN-DEFINITIONEN XIAO ESP32-S3 SENSE =================
+#define PWDN_GPIO_NUM     -1
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM     10
+#define SIOD_GPIO_NUM     40
+#define SIOC_GPIO_NUM     39
+#define Y9_GPIO_NUM       48
+#define Y8_GPIO_NUM       11
+#define Y7_GPIO_NUM       12
+#define Y6_GPIO_NUM       14
+#define Y5_GPIO_NUM       16
+#define Y4_GPIO_NUM       18
+#define Y3_GPIO_NUM       17
+#define Y2_GPIO_NUM       15
+#define VSYNC_GPIO_NUM    38
+#define HREF_GPIO_NUM     47
+#define PCLK_GPIO_NUM     13
+
+// Onboard PDM-Mikrofon (I2S0)
+#define MIC_CLK_PIN       42
+#define MIC_DATA_PIN      41
+
+// MAX98357A I2S-Verstaerker (I2S1)
+#define AMP_BCLK_PIN      7   // D8
+#define AMP_LRC_PIN       4   // D3
+#define AMP_DIN_PIN       2   // D1
+
+// OLED 1.5" 128x128 I2C (Hailege SH1107)
+#define OLED_SDA_PIN      5   // D4
+#define OLED_SCL_PIN      6   // D5
+#define OLED_RESET        -1
+
+// Optionaler Taster (gegen GND)
+#define BUTTON_PIN        3   // D2
+
+// ================= AUDIO, VAD & BLICKVERFOLGUNG =================
+#define MIC_SAMPLE_RATE      16000
+#define MAX_REC_SECONDS      5
+#define MIC_GAIN_SHIFT       3     
+#define VAD_CHUNK_BYTES      1024
+#define PREROLL_CHUNKS       15
+#define VAD_START_THRESHOLD  180   
+#define VAD_STOP_THRESHOLD   90
+#define VAD_TRIGGER_HITS     1     
+#define VAD_SILENCE_MS       600   
+
+#define TTS_SAMPLE_RATE      24000
+#define SPK_VOLUME           0.50f 
+#define BLINK_INTERVAL_MS    3800
+#define TRACK_INTERVAL_MS    120   
+#define FACE_LOST_CENTER_MS  2500
+#define TRACK_W              320
+#define TRACK_H              240
+
+enum FaceMood : uint8_t {
+  FACE_IDLE = 0,
+  FACE_BLINK,
+  FACE_LISTEN,
+  FACE_THINK,
+  FACE_SPEAK,
+  FACE_ERROR
 };
 
-static esp_err_t sh1107_tx_cmd(esp_lcd_panel_io_handle_t io, uint8_t cmd) {
-    return esp_lcd_panel_io_tx_param(io, cmd, nullptr, 0);
+// ================= GLOBALE OBJEKTE =================
+Adafruit_SH1107 display = Adafruit_SH1107(128, 128, &Wire, OLED_RESET, 400000, 100000);
+i2s_chan_handle_t i2sMicChan = NULL;
+i2s_chan_handle_t i2sSpkChan = NULL;
+bool i2sSpkEnabled = false;
+
+bool initMicI2S() {
+  i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  chanCfg.auto_clear = true;
+  esp_err_t err = i2s_new_channel(&chanCfg, NULL, &i2sMicChan);
+  if (err != ESP_OK) return false;
+
+  i2s_pdm_rx_config_t pdmCfg = {};
+  pdmCfg.clk_cfg = I2S_PDM_RX_CLK_DEFAULT_CONFIG(MIC_SAMPLE_RATE);
+  pdmCfg.slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO);
+  pdmCfg.gpio_cfg.clk = (gpio_num_t)MIC_CLK_PIN;
+  pdmCfg.gpio_cfg.din = (gpio_num_t)MIC_DATA_PIN;
+
+  err = i2s_channel_init_pdm_rx_mode(i2sMicChan, &pdmCfg);
+  if (err != ESP_OK) return false;
+
+  err = i2s_channel_enable(i2sMicChan);
+  return (err == ESP_OK);
 }
 
-static esp_err_t sh1107_tx_cmd2(esp_lcd_panel_io_handle_t io, uint8_t cmd, uint8_t arg) {
-    return esp_lcd_panel_io_tx_param(io, cmd, &arg, 1);
-}
+unsigned long lastBlinkMs    = 0;
+unsigned long lastTrackMs    = 0;
+unsigned long lastFaceSeenMs = 0;
+unsigned long lastVadLogMs   = 0;
+bool isBlinking              = false;
+bool isJarvisActive          = true;
+uint8_t currentMood          = FACE_IDLE;
 
-static esp_err_t sh1107_clear_all(Sh1107Panel* p) {
-    uint8_t zeros[128] = {};
-    for (uint8_t page = 0; page < 16; page++) {
-        uint8_t col_cmds[2] = {0x00, 0x10};
-        esp_err_t err = esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
-        if (err != ESP_OK) return err;
-        err = esp_lcd_panel_io_tx_color(p->io, -1, zeros, sizeof(zeros));
-        if (err != ESP_OK) return err;
+float gazeTargetX = 0.0f, gazeTargetY = 0.0f;
+float eyeX = 0.0f, eyeY = 0.0f;
+float drawnEyeX = 99.0f, drawnEyeY = 99.0f;
+float mouthOpen = 0.0f;
+
+uint8_t* preRollBuf       = nullptr;
+uint8_t* rgbTrackBuf      = nullptr;
+size_t preRollWriteIdx    = 0;
+size_t preRollFilledCount = 0;
+uint8_t vadHitCount       = 0;
+
+// ================= PSRAM-STREAM FUER HTTP-ANTWORTEN =================
+class PSRAMStream : public Stream {
+public:
+  explicit PSRAMStream(size_t maxBytes) : cap(maxBytes) {
+    buf = (uint8_t*)ps_malloc(cap + 1);
+    if (buf) buf[0] = '\0';
+  }
+  ~PSRAMStream() {
+    if (buf) free(buf);
+  }
+  bool valid() const { return buf != nullptr; }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  size_t write(uint8_t b) override { return write(&b, 1); }
+  size_t write(const uint8_t* data, size_t size) override {
+    if (!buf || !data || size == 0) return 0;
+    size_t space = cap - len;
+    size_t toCopy = (size < space) ? size : space;
+    if (toCopy > 0) {
+      memcpy(buf + len, data, toCopy);
+      len += toCopy;
+      buf[len] = '\0';
     }
-    return ESP_OK;
+    return size;
+  }
+  uint8_t* buf = nullptr;
+  size_t len   = 0;
+  size_t cap   = 0;
+};
+
+// ================= HILFSFUNKTION: HTTP/HTTPS VERBINDUNG =================
+bool beginHttpRequest(HTTPClient& http, WiFiClient& plainClient, WiFiClientSecure& secClient, const String& url) {
+  if (url.startsWith("https://")) {
+    secClient.setInsecure();
+    return http.begin(secClient, url);
+  }
+  return http.begin(plainClient, url);
 }
 
-static esp_err_t sh1107_reset(esp_lcd_panel_t* panel) { return ESP_OK; }
-static esp_err_t sh1107_del(esp_lcd_panel_t* panel) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    if (p->io_mutex) vSemaphoreDelete(p->io_mutex);
-    delete p;
-    return ESP_OK;
+// ================= HILFSFUNKTION: DICKE LINIE & RUNDE KURVE =================
+void drawThickLine(int x0, int y0, int x1, int y1, int thickness, uint16_t color) {
+  for (int dy = -(thickness / 2); dy <= thickness / 2; dy++) {
+    display.drawLine(x0, y0 + dy, x1, y1 + dy, color);
+  }
 }
 
-static esp_err_t sh1107_init(esp_lcd_panel_t* panel) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    esp_lcd_panel_io_handle_t io = p->io;
-
-    sh1107_tx_cmd(io, 0xAE);
-    sh1107_tx_cmd2(io, 0xDC, 0x00);
-    sh1107_tx_cmd2(io, 0x81, 0x7F);
-    sh1107_tx_cmd(io, 0x20);
-    sh1107_tx_cmd(io, p->mirror_x_cmd);
-    sh1107_tx_cmd(io, p->mirror_y_cmd);
-    sh1107_tx_cmd2(io, 0xA8, 0x7F);
-    sh1107_tx_cmd2(io, 0xD3, 0x00);
-    sh1107_tx_cmd2(io, 0xD5, 0x51);
-    sh1107_tx_cmd2(io, 0xD9, 0x22);
-    sh1107_tx_cmd2(io, 0xDB, 0x35);
-    sh1107_tx_cmd2(io, 0xAD, 0x8A);
-    sh1107_tx_cmd(io, 0xA4);
-    sh1107_tx_cmd(io, 0xA6);
-
-    return sh1107_clear_all(p);
+void drawThickCurve(int x0, int y0, int cx, int cy, int x1, int y1, uint16_t color) {
+  const int steps = 20;
+  for (int i = 0; i <= steps; i++) {
+    float t = (float)i / (float)steps;
+    float u = 1.0f - t;
+    int x = (int)roundf(u * u * x0 + 2.0f * u * t * cx + t * t * x1);
+    int y = (int)roundf(u * u * y0 + 2.0f * u * t * cy + t * t * y1);
+    display.fillCircle(x, y, 1, color);
+  }
 }
 
-static esp_err_t sh1107_draw_bitmap(esp_lcd_panel_t* panel, int x_start, int y_start, int x_end, int y_end, const void* color_data) {
-    if (x_end <= x_start || y_end <= y_start) return ESP_OK;
-    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
+// ================= NUR AUGEN, AUGENBRAUEN & MUND =================
+void drawEyebrows(uint8_t mood, int browLift) {
+  switch (mood) {
+    case FACE_LISTEN:
+      drawThickCurve(21, 19 + browLift, 38, 10 + browLift, 55, 19 + browLift, SH110X_WHITE);
+      drawThickCurve(73, 19 + browLift, 90, 10 + browLift, 107, 19 + browLift, SH110X_WHITE);
+      break;
 
-    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
+    case FACE_THINK:
+      drawThickCurve(22, 26, 38, 27, 54, 29, SH110X_WHITE);
+      drawThickCurve(74, 20 + browLift, 90, 11 + browLift, 106, 19 + browLift, SH110X_WHITE);
+      break;
 
-    if (p->face_mode.load()) {
-        uint8_t col_cmds[2] = {0x00, 0x10};
-        esp_err_t err = esp_lcd_panel_io_tx_param(p->io, 0xB0, col_cmds, 2);
-        if (err == ESP_OK) err = esp_lcd_panel_io_tx_color(p->io, -1, &p->top_left_byte, 1);
-        if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-        return err;
+    case FACE_ERROR:
+      drawThickCurve(22, 21, 38, 24, 54, 29, SH110X_WHITE);
+      drawThickCurve(74, 29, 90, 24, 106, 21, SH110X_WHITE);
+      break;
+
+    default: {
+      int speakLift = (mood == FACE_SPEAK) ? (int)(mouthOpen * 3.0f) : 0;
+      int ySide = 24 + browLift - speakLift;
+      int yCtrl = 14 + browLift - speakLift; 
+      drawThickCurve(22, ySide, 38, yCtrl, 54, ySide, SH110X_WHITE);
+      drawThickCurve(74, ySide, 90, yCtrl, 106, ySide, SH110X_WHITE);
+      break;
+    }
+  }
+}
+
+void drawSingleEye(int cx, int cy, int px, int py, bool blink, bool halfClosed) {
+  if (blink) {
+    display.fillRoundRect(cx - 16, cy - 2, 32, 4, 2, SH110X_WHITE);
+    return;
+  }
+  int w = 30;
+  int h = 30;
+  int top = cy - h / 2;
+  display.fillRoundRect(cx - w / 2, top, w, h, 9, SH110X_WHITE);
+
+  int clampedPy = halfClosed ? constrain(py, -2, 2) : py;
+  display.fillCircle(cx + px, cy + clampedPy, 6, SH110X_BLACK);
+  display.fillCircle(cx + px - 2, cy + clampedPy - 2, 2, SH110X_WHITE);
+}
+
+void drawMouth(uint8_t mood) {
+  switch (mood) {
+    case FACE_IDLE:
+    case FACE_BLINK:
+      drawThickCurve(46, 88, 64, 98, 82, 88, SH110X_WHITE);
+      break;
+
+    case FACE_LISTEN:
+      display.drawCircle(64, 94, 7, SH110X_WHITE);
+      display.drawCircle(64, 94, 6, SH110X_WHITE);
+      break;
+
+    case FACE_THINK:
+      drawThickLine(50, 95, 78, 92, 3, SH110X_WHITE);
+      break;
+
+    case FACE_SPEAK: {
+      int mh = 6 + (int)(mouthOpen * 16.0f);
+      int mw = 22 + (int)(mouthOpen * 10.0f);
+      int r = min(7, mh / 2);
+      display.fillRoundRect(64 - mw / 2, 94 - mh / 2, mw, mh, r, SH110X_WHITE);
+      if (mh > 9) {
+        display.fillRoundRect(64 - (mw - 6) / 2, 94 - (mh - 6) / 2, mw - 6, mh - 6, max(2, r - 2), SH110X_BLACK);
+      }
+      break;
     }
 
-    int col = x_start + p->x_gap;
-    int row_len = x_end - x_start;
-    uint8_t page_start = static_cast<uint8_t>(y_start / 8);
-    uint8_t page_end = static_cast<uint8_t>((y_end - 1) / 8);
-    const uint8_t* ptr = static_cast<const uint8_t*>(color_data);
+    case FACE_ERROR:
+      display.fillCircle(64, 102, 14, SH110X_WHITE);
+      display.fillCircle(64, 106, 14, SH110X_BLACK);
+      break;
+  }
+}
 
-    esp_err_t err = ESP_OK;
-    for (uint8_t page = page_start; page <= page_end; page++) {
-        uint8_t hw_page = static_cast<uint8_t>((page + 4) & 0x0F);
-        uint8_t col_cmds[2] = {
-            static_cast<uint8_t>(0x00 | (col & 0x0F)),
-            static_cast<uint8_t>(0x10 | ((col >> 4) & 0x0F)),
-        };
-        err = esp_lcd_panel_io_tx_param(p->io, 0xB0 | hw_page, col_cmds, 2);
-        if (err != ESP_OK) break;
-        err = esp_lcd_panel_io_tx_color(p->io, -1, ptr, row_len);
-        if (err != ESP_OK) break;
-        ptr += row_len;
+void renderFace(uint8_t mood) {
+  if (!isJarvisActive) {
+    mood = FACE_IDLE;
+  }
+  currentMood = mood;
+  display.clearDisplay();
+
+  if (!isJarvisActive && mood == FACE_IDLE) {
+    display.fillRoundRect(22, 54, 32, 4, 2, SH110X_WHITE);
+    display.fillRoundRect(74, 54, 32, 4, 2, SH110X_WHITE);
+    drawThickCurve(52, 90, 64, 93, 76, 90, SH110X_WHITE);
+    display.display();
+    drawnEyeX = eyeX;
+    drawnEyeY = eyeY;
+    return;
+  }
+
+  int px = (int)roundf(constrain(eyeX, -1.0f, 1.0f) * 7.0f);
+  int py = (int)roundf(constrain(eyeY, -1.0f, 1.0f) * 6.0f);
+  int browLift = (int)roundf(constrain(eyeY, -1.0f, 1.0f) * 3.0f);
+
+  float breath = (mood == FACE_IDLE) ? sinf(millis() * 0.003f) * 1.5f : 0.0f;
+  int offsetY = (int)roundf(breath);
+
+  drawEyebrows(mood, browLift + offsetY);
+  drawSingleEye(38, 50 + offsetY, px, py, mood == FACE_BLINK, mood == FACE_THINK);
+  drawSingleEye(90, 50 + offsetY, px, py, mood == FACE_BLINK, false);
+  drawMouth(mood);
+
+  display.display();
+  drawnEyeX = eyeX;
+  drawnEyeY = eyeY;
+}
+
+// ================= KAMERA (OV5640) =================
+bool initCamera() {
+  camera_config_t config = {};
+  config.ledc_channel  = LEDC_CHANNEL_0;
+  config.ledc_timer    = LEDC_TIMER_0;
+  config.pin_d0        = Y2_GPIO_NUM;
+  config.pin_d1        = Y3_GPIO_NUM;
+  config.pin_d2        = Y4_GPIO_NUM;
+  config.pin_d3        = Y5_GPIO_NUM;
+  config.pin_d4        = Y6_GPIO_NUM;
+  config.pin_d5        = Y7_GPIO_NUM;
+  config.pin_d6        = Y8_GPIO_NUM;
+  config.pin_d7        = Y9_GPIO_NUM;
+  config.pin_xclk      = XCLK_GPIO_NUM;
+  config.pin_pclk      = PCLK_GPIO_NUM;
+  config.pin_vsync     = VSYNC_GPIO_NUM;
+  config.pin_href      = HREF_GPIO_NUM;
+  config.pin_sccb_sda  = SIOD_GPIO_NUM;
+  config.pin_sccb_scl  = SIOC_GPIO_NUM;
+  config.pin_pwdn      = PWDN_GPIO_NUM;
+  config.pin_reset     = RESET_GPIO_NUM;
+  config.sccb_i2c_port = 1;
+
+  config.xclk_freq_hz  = 10000000;
+  config.frame_size    = FRAMESIZE_SVGA;  
+  config.pixel_format  = PIXFORMAT_JPEG;
+  config.grab_mode     = CAMERA_GRAB_LATEST;
+  config.fb_location   = CAMERA_FB_IN_PSRAM;
+  config.jpeg_quality  = 8;               
+  config.fb_count      = 2;
+
+  if (esp_camera_init(&config) != ESP_OK) return false;
+
+  sensor_t* s = esp_camera_sensor_get();
+  if (s) {
+    s->set_vflip(s, CAM_VFLIP);
+    s->set_hmirror(s, CAM_HMIRROR);
+    if (s->set_sharpness)     s->set_sharpness(s, 2);   
+    if (s->set_contrast)      s->set_contrast(s, 1);
+    if (s->set_denoise)       s->set_denoise(s, 0);     
+    if (s->set_whitebal)      s->set_whitebal(s, 1);
+    if (s->set_awb_gain)      s->set_awb_gain(s, 1);
+    if (s->set_exposure_ctrl) s->set_exposure_ctrl(s, 1);
+    if (s->set_aec2)          s->set_aec2(s, 1);
+    if (s->set_gain_ctrl)     s->set_gain_ctrl(s, 1);
+    if (s->set_lenc)          s->set_lenc(s, 1);
+    s->set_framesize(s, FRAMESIZE_QVGA);
+    s->set_quality(s, 14);
+  }
+  return true;
+}
+
+camera_fb_t* captureSharpPhoto() {
+  sensor_t* s = esp_camera_sensor_get();
+  if (s) {
+    s->set_framesize(s, FRAMESIZE_SVGA);
+    s->set_quality(s, 8);
+    delay(120);
+    for (int i = 0; i < 2; i++) {
+      camera_fb_t* oldFb = esp_camera_fb_get();
+      if (oldFb) esp_camera_fb_return(oldFb);
+      delay(40);
     }
-
-    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-    return err;
+  }
+  return esp_camera_fb_get();
 }
 
-static esp_err_t sh1107_mirror(esp_lcd_panel_t* panel, bool mirror_x, bool mirror_y) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
-    p->mirror_x_cmd = mirror_x ? 0xA1 : 0xA0;
-    p->mirror_y_cmd = mirror_y ? 0xC8 : 0xC0;
-    sh1107_tx_cmd(p->io, p->mirror_x_cmd);
-    esp_err_t err = sh1107_tx_cmd(p->io, p->mirror_y_cmd);
-    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-    return err;
+void restoreTrackingCamera() {
+  sensor_t* s = esp_camera_sensor_get();
+  if (s) {
+    s->set_framesize(s, FRAMESIZE_QVGA);
+    s->set_quality(s, 14);
+    camera_fb_t* oldFb = esp_camera_fb_get();
+    if (oldFb) esp_camera_fb_return(oldFb);
+  }
 }
 
-static esp_err_t sh1107_swap_xy(esp_lcd_panel_t* panel, bool swap_axes) { return ESP_OK; }
-static esp_err_t sh1107_set_gap(esp_lcd_panel_t* panel, int x_gap, int y_gap) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    p->x_gap = x_gap; p->y_gap = y_gap;
-    return ESP_OK;
-}
-static esp_err_t sh1107_invert_color(esp_lcd_panel_t* panel, bool invert) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
-    esp_err_t err = sh1107_tx_cmd(p->io, invert ? 0xA7 : 0xA6);
-    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-    return err;
-}
-static esp_err_t sh1107_disp_on_off(esp_lcd_panel_t* panel, bool on_off) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
-    esp_err_t err = sh1107_tx_cmd(p->io, on_off ? 0xAF : 0xAE);
-    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-    return err;
+// ================= GESICHTSVERFOLGUNG =================
+void trackFaceWithCamera() {
+  if (!rgbTrackBuf) return;
+
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) return;
+
+  if (fb->width != TRACK_W || fb->height != TRACK_H) {
+    esp_camera_fb_return(fb);
+    return;
+  }
+
+  bool converted = fmt2rgb888(fb->buf, fb->len, PIXFORMAT_JPEG, rgbTrackBuf);
+  esp_camera_fb_return(fb);
+  if (!converted) return;
+
+  uint16_t gridCount[8][6] = {};
+  uint32_t gridSumX[8][6]  = {};
+  uint32_t gridSumY[8][6]  = {};
+
+  const int step = 4;
+  for (int y = 0; y < TRACK_H; y += step) {
+    int gy = min(5, (y * 6) / TRACK_H);
+    for (int x = 0; x < TRACK_W; x += step) {
+      int idx = (y * TRACK_W + x) * 3;
+      int r = rgbTrackBuf[idx];
+      int g = rgbTrackBuf[idx + 1];
+      int b = rgbTrackBuf[idx + 2];
+
+      int Y  = (77 * r + 150 * g + 29 * b) >> 8;
+      int Cb = 128 + ((-43 * r - 85 * g + 128 * b) >> 8);
+      int Cr = 128 + ((128 * r - 107 * g - 21 * b) >> 8);
+
+      if (Y > 45 && Y < 245 && Cb >= 77 && Cb <= 127 && Cr >= 133 && Cr <= 176) {
+        int gx = min(7, (x * 8) / TRACK_W);
+        gridCount[gx][gy]++;
+        gridSumX[gx][gy] += x;
+        gridSumY[gx][gy] += y;
+      }
+    }
+  }
+
+  uint32_t bestScore = 0;
+  int bestBx = 0, bestBy = 0;
+  for (int bx = 0; bx < 7; bx++) {
+    for (int by = 0; by < 5; by++) {
+      uint32_t score = gridCount[bx][by] + gridCount[bx + 1][by]
+                     + gridCount[bx][by + 1] + gridCount[bx + 1][by + 1];
+      if (score > bestScore) {
+        bestScore = score;
+        bestBx = bx;
+        bestBy = by;
+      }
+    }
+  }
+
+  if (bestScore >= 18) {
+    uint32_t totalPts = 0, sumX = 0, sumY = 0;
+    for (int dx = 0; dx <= 1; dx++) {
+      for (int dy = 0; dy <= 1; dy++) {
+        totalPts += gridCount[bestBx + dx][bestBy + dy];
+        sumX     += gridSumX[bestBx + dx][bestBy + dy];
+        sumY     += gridSumY[bestBx + dx][bestBy + dy];
+      }
+    }
+    if (totalPts > 0) {
+      float cx = (float)sumX / (float)totalPts;
+      float cy = (float)sumY / (float)totalPts;
+      float nx = (cx / (float)TRACK_W) * 2.0f - 1.0f;
+      float ny = (cy / (float)TRACK_H) * 2.0f - 1.0f;
+      if (CAM_MIRROR_X) nx = -nx;
+
+      gazeTargetX = constrain(nx * 1.25f, -1.0f, 1.0f);
+      gazeTargetY = constrain(ny * 1.15f, -1.0f, 1.0f);
+      lastFaceSeenMs = millis();
+    }
+  } else if (millis() - lastFaceSeenMs > FACE_LOST_CENTER_MS) {
+    gazeTargetX = 0.0f;
+    gazeTargetY = 0.0f;
+  }
+
+  eyeX += (gazeTargetX - eyeX) * 0.28f;
+  eyeY += (gazeTargetY - eyeY) * 0.28f;
+
+  if (fabsf(eyeX - drawnEyeX) > 0.08f || fabsf(eyeY - drawnEyeY) > 0.08f) {
+    renderFace(isBlinking ? FACE_BLINK : FACE_IDLE);
+  }
 }
 
-static esp_err_t esp_lcd_new_panel_sh1107_128x128(esp_lcd_panel_io_handle_t io, esp_lcd_panel_handle_t* ret_panel) {
-    auto* p = new Sh1107Panel();
-    p->io = io;
-    p->io_mutex = xSemaphoreCreateMutex();
-    p->mirror_x_cmd = 0xA0;
-    p->mirror_y_cmd = 0xC0;
-    p->face_mode.store(true);
-    p->base.reset = sh1107_reset;
-    p->base.init = sh1107_init;
-    p->base.del = sh1107_del;
-    p->base.draw_bitmap = sh1107_draw_bitmap;
-    p->base.mirror = sh1107_mirror;
-    p->base.swap_xy = sh1107_swap_xy;
-    p->base.set_gap = sh1107_set_gap;
-    p->base.invert_color = sh1107_invert_color;
-    p->base.disp_on_off = sh1107_disp_on_off;
-    *ret_panel = &p->base;
-    return ESP_OK;
+// ================= WAV & AUDIO VAD =================
+void writeWavHeader(uint8_t* header, uint32_t pcmDataBytes, uint32_t sampleRate) {
+  uint32_t fileSize = pcmDataBytes + 36;
+  uint32_t byteRate = sampleRate * 2;
+  memcpy(header, "RIFF", 4);
+  header[4] = (uint8_t)(fileSize & 0xFF);
+  header[5] = (uint8_t)((fileSize >> 8) & 0xFF);
+  header[6] = (uint8_t)((fileSize >> 16) & 0xFF);
+  header[7] = (uint8_t)((fileSize >> 24) & 0xFF);
+  memcpy(header + 8, "WAVEfmt ", 8);
+  header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0;
+  header[20] = 1;  header[21] = 0;
+  header[22] = 1;  header[23] = 0;
+  header[24] = (uint8_t)(sampleRate & 0xFF);
+  header[25] = (uint8_t)((sampleRate >> 8) & 0xFF);
+  header[26] = (uint8_t)((sampleRate >> 16) & 0xFF);
+  header[27] = (uint8_t)((sampleRate >> 24) & 0xFF);
+  header[28] = (uint8_t)(byteRate & 0xFF);
+  header[29] = (uint8_t)((byteRate >> 8) & 0xFF);
+  header[30] = (uint8_t)((byteRate >> 16) & 0xFF);
+  header[31] = (uint8_t)((byteRate >> 24) & 0xFF);
+  header[32] = 2;  header[33] = 0;
+  header[34] = 16; header[35] = 0;
+  memcpy(header + 36, "data", 4);
+  header[40] = (uint8_t)(pcmDataBytes & 0xFF);
+  header[41] = (uint8_t)((pcmDataBytes >> 8) & 0xFF);
+  header[42] = (uint8_t)((pcmDataBytes >> 16) & 0xFF);
+  header[43] = (uint8_t)((pcmDataBytes >> 24) & 0xFF);
 }
 
-enum class FaceMood { Idle, Listen, Think, Speak, Error };
-enum class FunnyFace { None = 0, WinkTongue = 1, CrossEyed = 2, HappyLaugh = 3, GoofySurprise = 4, MiniPong = 5 };
+uint32_t processMicChunk(uint8_t* chunk, size_t bytesRead) {
+  size_t sampleCount = bytesRead / 2;
+  if (sampleCount == 0) return 0;
+  int16_t* samples = (int16_t*)chunk;
+  int64_t sum = 0;
+  for (size_t i = 0; i < sampleCount; i++) sum += samples[i];
+  int32_t dcOffset = (int32_t)(sum / (int64_t)sampleCount);
 
-static inline void fbSetPixel(uint8_t* fb, int x, int y, bool on) {
-    if (x < 0 || x >= 128 || y < 0 || y >= 128) return;
-    uint8_t mask = static_cast<uint8_t>(1U << (y & 7));
-    uint8_t& cell = fb[(y >> 3) * 128 + x];
-    if (on) cell |= mask;
-    else cell &= static_cast<uint8_t>(~mask);
+  uint64_t ampSum = 0;
+  for (size_t i = 0; i < sampleCount; i++) {
+    int32_t val = ((int32_t)samples[i] - dcOffset) << MIC_GAIN_SHIFT;
+    if (val > 32767)  val = 32767;
+    if (val < -32768) val = -32768;
+    samples[i] = (int16_t)val;
+    ampSum += (uint32_t)(val < 0 ? -val : val);
+  }
+  return (uint32_t)(ampSum / sampleCount);
 }
 
-static void fbFillCircle(uint8_t* fb, int cx, int cy, int r, bool on) {
-    int r2 = r * r;
-    for (int dy = -r; dy <= r; dy++) {
-        for (int dx = -r; dx <= r; dx++) {
-            if (dx * dx + dy * dy <= r2) fbSetPixel(fb, cx + dx, cy + dy, on);
+void pushPreRollChunk(const uint8_t* chunk) {
+  if (!preRollBuf) return;
+  memcpy(preRollBuf + (preRollWriteIdx * VAD_CHUNK_BYTES), chunk, VAD_CHUNK_BYTES);
+  preRollWriteIdx = (preRollWriteIdx + 1) % PREROLL_CHUNKS;
+  if (preRollFilledCount < PREROLL_CHUNKS) preRollFilledCount++;
+}
+
+void flushMicBuffer() {
+  uint8_t dump[VAD_CHUNK_BYTES];
+  size_t bytesRead = 0;
+  for (int i = 0; i < 10; i++) i2s_channel_read(i2sMicChan, dump, VAD_CHUNK_BYTES, &bytesRead, 10);
+  preRollWriteIdx = 0;
+  preRollFilledCount = 0;
+  vadHitCount = 0;
+}
+
+uint8_t* recordAudioWithVAD(size_t* outTotalLen) {
+  const size_t maxPcmBytes = MIC_SAMPLE_RATE * 2 * MAX_REC_SECONDS;
+  const size_t minPcmBytes = MIC_SAMPLE_RATE * 2 * 6 / 10;
+  uint8_t* wavBuf = (uint8_t*)ps_malloc(44 + maxPcmBytes);
+  if (!wavBuf) return nullptr;
+
+  size_t pcmBytes = 0;
+  if (preRollBuf && preRollFilledCount > 0) {
+    size_t startIdx = (preRollFilledCount == PREROLL_CHUNKS) ? preRollWriteIdx : 0;
+    for (size_t i = 0; i < preRollFilledCount; i++) {
+      size_t idx = (startIdx + i) % PREROLL_CHUNKS;
+      if (pcmBytes + VAD_CHUNK_BYTES <= maxPcmBytes) {
+        memcpy(wavBuf + 44 + pcmBytes, preRollBuf + (idx * VAD_CHUNK_BYTES), VAD_CHUNK_BYTES);
+        pcmBytes += VAD_CHUNK_BYTES;
+      }
+    }
+  }
+
+  uint8_t chunk[VAD_CHUNK_BYTES];
+  unsigned long lastSpeechMs = millis();
+
+  while (pcmBytes < maxPcmBytes) {
+    size_t toRead = min((size_t)VAD_CHUNK_BYTES, maxPcmBytes - pcmBytes);
+    size_t bytesRead = 0;
+    i2s_channel_read(i2sMicChan, chunk, toRead, &bytesRead, portMAX_DELAY);
+    if (bytesRead > 0) {
+      uint32_t avgAmp = processMicChunk(chunk, bytesRead);
+      memcpy(wavBuf + 44 + pcmBytes, chunk, bytesRead);
+      pcmBytes += bytesRead;
+      if (avgAmp >= VAD_STOP_THRESHOLD || digitalRead(BUTTON_PIN) == LOW) {
+        lastSpeechMs = millis();
+      }
+    }
+    if ((millis() - lastSpeechMs > VAD_SILENCE_MS) && (pcmBytes >= minPcmBytes)) break;
+  }
+
+  if (pcmBytes < 3200) {
+    free(wavBuf);
+    return nullptr;
+  }
+
+  writeWavHeader(wavBuf, pcmBytes, MIC_SAMPLE_RATE);
+  *outTotalLen = 44 + pcmBytes;
+  return wavBuf;
+}
+
+// ================= I2S LAUTSPRECHER (MAX98357A) =================
+bool initSpeakerI2S() {
+  i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+  chanCfg.auto_clear = true;
+  esp_err_t err = i2s_new_channel(&chanCfg, &i2sSpkChan, NULL);
+  if (err != ESP_OK || !i2sSpkChan) return false;
+
+  i2s_std_config_t stdCfg = {};
+  stdCfg.clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(TTS_SAMPLE_RATE);
+  stdCfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+  stdCfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  stdCfg.gpio_cfg.bclk = (gpio_num_t)AMP_BCLK_PIN;
+  stdCfg.gpio_cfg.ws   = (gpio_num_t)AMP_LRC_PIN;
+  stdCfg.gpio_cfg.dout = (gpio_num_t)AMP_DIN_PIN;
+  stdCfg.gpio_cfg.din  = I2S_GPIO_UNUSED;
+
+  err = i2s_channel_init_std_mode(i2sSpkChan, &stdCfg);
+  return (err == ESP_OK);
+}
+
+size_t writeSpeakerFrames(const int16_t* stereoBuf, size_t frameCount) {
+  if (!i2sSpkChan || !i2sSpkEnabled || frameCount == 0) return 0;
+  size_t written = 0;
+  size_t bytesToWrite = frameCount * 2 * sizeof(int16_t);
+  i2s_channel_write(i2sSpkChan, stereoBuf, bytesToWrite, &written, portMAX_DELAY);
+  return written;
+}
+
+void writeI2SSilence(int frames = 6) {
+  int16_t zeros[256 * 2] = {0};
+  for (int i = 0; i < frames; i++) {
+    writeSpeakerFrames(zeros, 256);
+  }
+}
+
+void startSpeakerOutput() {
+  if (!i2sSpkChan) return;
+  if (!i2sSpkEnabled) {
+    if (i2s_channel_enable(i2sSpkChan) == ESP_OK) {
+      i2sSpkEnabled = true;
+      writeI2SSilence(3); 
+    }
+  }
+}
+
+void stopSpeakerOutput() {
+  if (!i2sSpkChan || !i2sSpkEnabled) return;
+  writeI2SSilence(6); 
+  delay(35);
+  i2s_channel_disable(i2sSpkChan); 
+  i2sSpkEnabled = false;
+}
+
+void playDecodedWav(const uint8_t* wavBuf, size_t wavLen) {
+  if (wavLen < 44 || memcmp(wavBuf, "RIFF", 4) != 0) {
+    renderFace(FACE_ERROR);
+    delay(1000);
+    return;
+  }
+
+  size_t pcmOffset = 44;
+  size_t dataChunkBytes = (wavLen > 44) ? (wavLen - 44) : 0;
+  size_t pos = 12;
+  while (pos + 8 <= wavLen) {
+    uint32_t chunkSize = (uint32_t)wavBuf[pos + 4]
+                       | ((uint32_t)wavBuf[pos + 5] << 8)
+                       | ((uint32_t)wavBuf[pos + 6] << 16)
+                       | ((uint32_t)wavBuf[pos + 7] << 24);
+    if (memcmp(wavBuf + pos, "data", 4) == 0) {
+      pcmOffset = pos + 8;
+      dataChunkBytes = (size_t)chunkSize;
+      break;
+    }
+    pos += 8 + chunkSize + (chunkSize & 1);
+  }
+
+  if (wavLen > pcmOffset) {
+    size_t availBytes = wavLen - pcmOffset;
+    size_t pcmLen = min(availBytes, dataChunkBytes) & ~((size_t)1);
+    const uint8_t* pcmPtr = wavBuf + pcmOffset;
+    const size_t fadeOutBytes = min((size_t)(360 * 2), pcmLen);
+    const size_t fadeStart = pcmLen - fadeOutBytes;
+
+    int16_t outBuf[256 * 2];
+    size_t i = 0;
+    unsigned long lastMouthDraw = 0;
+
+    startSpeakerOutput();
+    while (i + 1 < pcmLen) {
+      size_t count = 0;
+      uint64_t ampSum = 0;
+      while (count < 256 && (i + 1 < pcmLen)) {
+        int16_t sample = (int16_t)((uint16_t)pcmPtr[i] | ((uint16_t)pcmPtr[i + 1] << 8));
+        float gain = SPK_VOLUME;
+        if (i >= fadeStart && fadeOutBytes > 0) {
+          float remain = (float)(pcmLen - i) / (float)fadeOutBytes;
+          gain *= constrain(remain, 0.0f, 1.0f);
         }
-    }
-}
+        int16_t scaled = (int16_t)constrain((long)(sample * gain), -32768L, 32767L);
+        outBuf[count * 2]     = scaled;
+        outBuf[count * 2 + 1] = scaled;
+        ampSum += (uint32_t)(sample < 0 ? -sample : sample);
+        count++;
+        i += 2;
+      }
+      if (count > 0) {
+        writeSpeakerFrames(outBuf, count);
+        float normAmp = constrain((float)(ampSum / count) / 7000.0f, 0.0f, 1.0f);
+        mouthOpen = mouthOpen * 0.45f + normAmp * 0.55f;
 
-static void fbFillRoundRect(uint8_t* fb, int x, int y, int w, int h, int r, bool on) {
-    r = std::min(r, std::min(w / 2, h / 2));
-    for (int j = 0; j < h; j++) {
-        for (int i = 0; i < w; i++) {
-            bool inside = true;
-            if (i < r && j < r) { int dx = r - 1 - i, dy = r - 1 - j; inside = (dx * dx + dy * dy <= r * r); }
-            else if (i >= w - r && j < r) { int dx = i - (w - r), dy = r - 1 - j; inside = (dx * dx + dy * dy <= r * r); }
-            else if (i < r && j >= h - r) { int dx = r - 1 - i, dy = j - (h - r); inside = (dx * dx + dy * dy <= r * r); }
-            else if (i >= w - r && j >= h - r) { int dx = i - (w - r), dy = j - (h - r); inside = (dx * dx + dy * dy <= r * r); }
-            if (inside) fbSetPixel(fb, x + i, y + j, on);
+        if (millis() - lastMouthDraw > 55) {
+          renderFace(FACE_SPEAK);
+          lastMouthDraw = millis();
         }
+      }
     }
+    stopSpeakerOutput();
+  }
+  mouthOpen = 0.0f;
 }
 
-static void fbDrawThickLine(uint8_t* fb, int x0, int y0, int x1, int y1, int r, bool on) {
-    int steps = std::max(1, std::max(std::abs(x1 - x0), std::abs(y1 - y0)));
-    for (int i = 0; i <= steps; i++) {
-        float t = static_cast<float>(i) / static_cast<float>(steps);
-        int x = static_cast<int>(std::lroundf(x0 + (x1 - x0) * t));
-        int y = static_cast<int>(std::lroundf(y0 + (y1 - y0) * t));
-        fbFillCircle(fb, x, y, r, on);
+void speakWithChosenVoice(const String& text) {
+  if (text.length() == 0) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+    delay(800);
+    if (WiFi.status() != WL_CONNECTED) return;
+  }
+
+  JsonDocument reqDoc;
+  reqDoc["model"]     = GEMINI_TTS_MODEL;
+  reqDoc["voiceName"] = TTS_VOICE;
+  if (strlen(TTS_STYLE) > 0) {
+    reqDoc["style"] = TTS_STYLE;
+  }
+  reqDoc["text"] = text;
+
+  String jsonBody;
+  serializeJson(reqDoc, jsonBody);
+
+  WiFiClient plainClient;
+  WiFiClientSecure secClient;
+  HTTPClient http;
+  String url = String(BOT_SERVER_BASE) + "/api/tts-wav";
+
+  if (!beginHttpRequest(http, plainClient, secClient, url)) return;
+
+  http.addHeader("Content-Type", "application/json");
+  http.setTimeout(30000);
+
+  int code = http.POST(jsonBody);
+  if (code == HTTP_CODE_OK) {
+    PSRAMStream wavStream(1500000);
+    if (wavStream.valid()) {
+      http.writeToStream(&wavStream);
+      playDecodedWav(wavStream.buf, wavStream.len);
     }
+  } else {
+    renderFace(FACE_ERROR);
+    delay(1000);
+  }
+  http.end();
 }
 
-static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1, int y1, int r, bool on) {
-    const int steps = 24;
-    for (int i = 0; i <= steps; i++) {
-        float t = static_cast<float>(i) / static_cast<float>(steps);
-        float u = 1.0f - t;
-        int x = static_cast<int>(std::lroundf(u * u * x0 + 2.0f * u * t * cx + t * t * x1));
-        int y = static_cast<int>(std::lroundf(u * u * y0 + 2.0f * u * t * cy + t * t * y1));
-        fbFillCircle(fb, x, y, r, on);
-    }
-}
+void askAndSpeakWithChosenVoice(const uint8_t* jpegBuf, size_t jpegLen,
+                                const uint8_t* wavBuf, size_t wavLen) {
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+    delay(800);
+    if (WiFi.status() != WL_CONNECTED) return;
+  }
 
-static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
-    for (int x = 102; x <= 121; x++) { fbSetPixel(fb, x, 4, true); fbSetPixel(fb, x, 13, true); }
-    for (int y = 5; y <= 12; y++) { fbSetPixel(fb, 102, y, true); fbSetPixel(fb, 121, y, true); }
-    for (int y = 7; y <= 10; y++) { fbSetPixel(fb, 122, y, true); fbSetPixel(fb, 123, y, true); }
-    int anim_level = static_cast<int>((now_ms / 450LL) % 5LL);
-    int active_level = (anim_level == 0) ? 4 : anim_level;
-    for (int b = 0; b < 4; b++) {
-        if (b < active_level) {
-            int bx = 104 + b * 4;
-            for (int by = 6; by <= 11; by++) {
-                for (int subx = 0; subx < 3; subx++) { fbSetPixel(fb, bx + subx, by, true); }
-            }
+  size_t b64WavMax = ((wavLen + 2) / 3) * 4 + 4;
+  char* b64Wav = (char*)ps_malloc(b64WavMax);
+  if (!b64Wav) return;
+
+  size_t b64WavLen = 0;
+  mbedtls_base64_encode((unsigned char*)b64Wav, b64WavMax, &b64WavLen, wavBuf, wavLen);
+  b64Wav[b64WavLen] = '\0';
+
+  JsonDocument reqDoc;
+  reqDoc["imageBase64"] = "";
+  reqDoc["audioBase64"] = b64Wav;
+  free(b64Wav);
+
+  String jsonBody;
+  serializeJson(reqDoc, jsonBody);
+
+  WiFiClient plainClient;
+  WiFiClientSecure secClient;
+  HTTPClient http;
+  String url = String(BOT_SERVER_BASE) + "/api/bot-action";
+
+  if (beginHttpRequest(http, plainClient, secClient, url)) {
+    http.addHeader("Content-Type", "application/json");
+    http.setTimeout(35000);
+    int code = http.POST(jsonBody);
+
+    if (code == HTTP_CODE_OK) {
+      String respStr = http.getString();
+      http.end();
+
+      JsonDocument respDoc;
+      if (!deserializeJson(respDoc, respStr)) {
+        const char* action = respDoc["action"];
+        const char* actStr = action ? action : "NORMAL";
+        if (strcmp(actStr, "DEACTIVATE") == 0) {
+          isJarvisActive = false;
+        } else if (strcmp(actStr, "ACTIVATE") == 0) {
+          isJarvisActive = true;
         }
-    }
-}
 
-static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms) {
-    std::memset(fb, 0, 128 * 16);
-    int vShift = 16; // Gesicht 16 Pixel nach unten verschoben
-
-    auto drawEyeCustom = [&](int cx, int cy, bool halfOpen, int eyePx, int eyePy) {
-        if (blinking) {
-            fbFillRoundRect(fb, cx - 17, cy - 2, 34, 4, 2, true);
-            return;
+        const char* replyText = respDoc["reply"];
+        if (replyText && strlen(replyText) > 0) {
+          speakWithChosenVoice(String(replyText));
         }
-        int w = 34;
-        int h = (mood == FaceMood::Error) ? 14 : 32;
-        fbFillRoundRect(fb, cx - w / 2, cy - h / 2, w, h, (mood == FaceMood::Error) ? 5 : 10, true);
-        int clampedPy = halfOpen ? std::clamp(eyePy, -2, 2) : eyePy;
-        fbFillCircle(fb, cx + eyePx, cy + clampedPy, 6, false);
-        fbFillCircle(fb, cx + eyePx - 2, cy + clampedPy - 2, 2, true);
-    };
-
-    if (mood == FaceMood::Idle && funny != FunnyFace::None) {
-        if (funny == FunnyFace::WinkTongue) {
-            fbDrawQuadCurve(fb, 20, 21 + vShift, 38, 13 + vShift, 54, 21 + vShift, 1, true);
-            fbDrawQuadCurve(fb, 75, 25 + vShift, 90, 22 + vShift, 106, 27 + vShift, 1, true);
-            drawEyeCustom(38, 50 + vShift, false, -2, -1);
-            fbDrawThickLine(fb, 76, 40 + vShift, 102, 50 + vShift, 2, true);
-            fbDrawThickLine(fb, 102, 50 + vShift, 76, 60 + vShift, 2, true);
-            fbDrawQuadCurve(fb, 42, 85 + vShift, 64, 100 + vShift, 86, 85 + vShift, 2, true);
-            fbFillRoundRect(fb, 66, 92 + vShift, 16, 17, 7, true);
-            fbDrawThickLine(fb, 74, 94 + vShift, 74, 104 + vShift, 0, false);
-        } else if (funny == FunnyFace::CrossEyed) {
-            fbDrawQuadCurve(fb, 20, 18 + vShift, 38, 12 + vShift, 54, 20 + vShift, 1, true);
-            fbDrawThickLine(fb, 74, 29 + vShift, 106, 23 + vShift, 1, true);
-            drawEyeCustom(38, 50 + vShift, false, 9, -3);
-            drawEyeCustom(90, 50 + vShift, false, -9, 3);
-            fbDrawQuadCurve(fb, 42, 92 + vShift, 53, 83 + vShift, 64, 92 + vShift, 1, true);
-            fbDrawQuadCurve(fb, 64, 92 + vShift, 75, 101 + vShift, 86, 92 + vShift, 1, true);
-        } else if (funny == FunnyFace::HappyLaugh) {
-            fbDrawQuadCurve(fb, 20, 22 + vShift, 38, 14 + vShift, 54, 22 + vShift, 1, true);
-            fbDrawQuadCurve(fb, 74, 22 + vShift, 90, 14 + vShift, 108, 22 + vShift, 1, true);
-            fbDrawQuadCurve(fb, 22, 56 + vShift, 38, 34 + vShift, 54, 56 + vShift, 2, true);
-            fbDrawQuadCurve(fb, 74, 56 + vShift, 90, 34 + vShift, 106, 56 + vShift, 2, true);
-            fbFillRoundRect(fb, 42, 83 + vShift, 44, 23, 10, true);
-            fbFillRoundRect(fb, 40, 78 + vShift, 48, 10, 0, false);
-            fbDrawThickLine(fb, 43, 88 + vShift, 85, 88 + vShift, 1, true);
-        } else if (funny == FunnyFace::GoofySurprise) {
-            fbDrawQuadCurve(fb, 20, 15 + vShift, 38, 8 + vShift, 54, 16 + vShift, 1, true);
-            fbDrawThickLine(fb, 75, 29 + vShift, 106, 27 + vShift, 1, true);
-            fbFillRoundRect(fb, 38 - 18, 50 + vShift - 18, 36, 36, 11, true);
-            fbFillCircle(fb, 40, 48 + vShift, 7, false);
-            fbFillCircle(fb, 38, 46 + vShift, 2, true);
-            fbFillRoundRect(fb, 90 - 11, 52 + vShift - 8, 22, 16, 6, true);
-            fbFillCircle(fb, 89, 52 + vShift, 4, false);
-            fbFillCircle(fb, 88, 51 + vShift, 1, true);
-            fbFillRoundRect(fb, 66, 86 + vShift, 16, 16, 8, true);
-            fbFillRoundRect(fb, 70, 90 + vShift, 8, 8, 4, false);
-        } else {
-            static float p_ballX = 64.0f;
-            static float p_ballY = 64.0f;
-            static float p_vx = 2.0f;
-            static float p_vy = 1.4f;
-            static float p_paddleLY = 50.0f;
-            static float p_paddleRY = 50.0f;
-
-            p_ballX += p_vx;
-            p_ballY += p_vy;
-            if (p_ballY <= 12.0f) { p_ballY = 12.0f; p_vy = -p_vy; }
-            if (p_ballY >= 116.0f) { p_ballY = 116.0f; p_vy = -p_vy; }
-
-            if (p_ballX <= 14.0f && p_ballX >= 8.0f) {
-                if (p_ballY >= p_paddleLY - 12 && p_ballY <= p_paddleLY + 12) {
-                    p_ballX = 14.0f; p_vx = -p_vx;
-                }
-            }
-            if (p_ballX >= 114.0f && p_ballX <= 120.0f) {
-                if (p_ballY >= p_paddleRY - 12 && p_ballY <= p_paddleRY + 12) {
-                    p_ballX = 114.0f; p_vx = -p_vx;
-                }
-            }
-            if (p_ballX < 4.0f || p_ballX > 124.0f) {
-                p_ballX = 64.0f; p_ballY = 64.0f; p_vx = (p_vx > 0) ? -2.0f : 2.0f;
-            }
-            p_paddleLY += (p_ballY - p_paddleLY) * 0.18f;
-            p_paddleRY += (p_ballY - p_paddleRY) * 0.12f;
-            p_paddleLY = std::clamp(p_paddleLY, 16.0f, 108.0f);
-            p_paddleRY = std::clamp(p_paddleRY, 16.0f, 108.0f);
-
-            for (int y = 10; y < 118; y += 8) {
-                fbSetPixel(fb, 64, y, true);
-                fbSetPixel(fb, 64, y + 1, true);
-            }
-            fbFillRoundRect(fb, 8, static_cast<int>(p_paddleLY) - 11, 4, 22, 2, true);
-            fbFillRoundRect(fb, 116, static_cast<int>(p_paddleRY) - 11, 4, 22, 2, true);
-            fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
-            fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
-            fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
-        }
-        fbDrawBattery(fb, 4, now_ms);
-        return;
-    }
-
-    float cgx = std::clamp(gx, -1.0f, 1.0f);
-    float cgy = std::clamp(gy, -1.0f, 1.0f);
-    int px = static_cast<int>(std::lroundf(cgx * 10.0f));
-    int py = static_cast<int>(std::lroundf(cgy * 8.0f));
-    int headX = static_cast<int>(std::lroundf(cgx * 5.0f));
-    int headY = static_cast<int>(std::lroundf(cgy * 3.0f));
-    int browLift = static_cast<int>(std::lroundf(cgy * 3.0f));
-
-    if (mood == FaceMood::Idle) {
-        fbDrawQuadCurve(fb, 21 + headX, 24 + vShift + headY + browLift, 38 + headX, 19 + vShift + headY + browLift, 54 + headX, 24 + vShift + headY + browLift, 1, true);
-        fbDrawQuadCurve(fb, 74 + headX, 24 + vShift + headY + browLift, 90 + headX, 19 + vShift + headY + browLift, 107 + headX, 24 + vShift + headY + browLift, 1, true);
-    } else if (mood == FaceMood::Listen) {
-        fbDrawQuadCurve(fb, 20 + headX, 19 + vShift + headY + browLift, 38 + headX, 13 + vShift + headY + browLift, 55 + headX, 19 + vShift + headY + browLift, 1, true);
-        fbDrawQuadCurve(fb, 73 + headX, 19 + vShift + headY + browLift, 90 + headX, 13 + vShift + headY + browLift, 108 + headX, 19 + vShift + headY + browLift, 1, true);
-    } else if (mood == FaceMood::Think) {
-        fbDrawThickLine(fb, 21 + headX, 27 + vShift + headY, 54 + headX, 30 + vShift + headY, 1, true);
-        fbDrawQuadCurve(fb, 74 + headX, 21 + vShift + headY + browLift, 90 + headX, 15 + vShift + headY + browLift, 107 + headX, 19 + vShift + headY + browLift, 1, true);
-    } else if (mood == FaceMood::Speak) {
-        float bounceWave = std::sinf(now_ms * 0.014f) * 0.5f + 0.5f;
-        int talkBounce = static_cast<int>(std::lroundf(bounceWave * 2.5f));
-        fbDrawQuadCurve(fb, 21 + headX, 22 + vShift + headY + browLift - talkBounce, 38 + headX, 17 + vShift + headY + browLift - talkBounce, 54 + headX, 22 + vShift + headY + browLift - talkBounce, 1, true);
-        fbDrawQuadCurve(fb, 74 + headX, 22 + vShift + headY + browLift - talkBounce, 90 + headX, 17 + vShift + headY + browLift - talkBounce, 107 + headX, 22 + vShift + headY + browLift - talkBounce, 1, true);
+      }
     } else {
-        fbDrawThickLine(fb, 22 + headX, 20 + vShift + headY, 52 + headX, 28 + vShift + headY, 1, true);
-        fbDrawThickLine(fb, 76 + headX, 28 + vShift + headY, 106 + headX, 20 + vShift + headY, 1, true);
+      renderFace(FACE_ERROR);
+      delay(1000);
+      http.end();
     }
+  }
+}
 
-    float breath = (mood == FaceMood::Idle) ? std::sinf(now_ms * 0.003f) * 1.5f : 0.0f;
-    int offsetY = static_cast<int>(std::lroundf(breath)) + headY;
+// ================= SETUP =================
+void setup() {
+  Serial.begin(115200);
+  delay(800);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
 
-    drawEyeCustom(38 + headX, 50 + vShift + offsetY, mood == FaceMood::Think, px, py);
-    drawEyeCustom(90 + headX, 50 + vShift + offsetY, false, px, py);
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+  if (!display.begin(0x3C, true)) {
+    display.begin(0x3D, true);
+  }
+  renderFace(FACE_THINK);
 
-    int mouthX = headX / 2;
-    int mouthY = headY / 2;
-    if (mood == FaceMood::Idle) {
-        fbDrawQuadCurve(fb, 46 + mouthX, 88 + vShift + mouthY, 64 + mouthX, 98 + vShift + mouthY, 82 + mouthX, 88 + vShift + mouthY, 1, true);
-    } else if (mood == FaceMood::Listen) {
-        fbFillRoundRect(fb, 56 + mouthX, 89 + vShift + mouthY, 16, 10, 5, true);
-        fbFillRoundRect(fb, 59 + mouthX, 92 + vShift + mouthY, 10, 4, 2, false);
-    } else if (mood == FaceMood::Think) {
-        fbDrawThickLine(fb, 50 + mouthX, 95 + vShift + mouthY, 78 + mouthX, 92 + vShift + mouthY, 1, true);
-    } else if (mood == FaceMood::Speak) {
-        float amp = 0.25f + 0.70f * std::fabsf(std::sinf(now_ms * 0.015f) * std::cosf(now_ms * 0.006f));
-        int mouthH = static_cast<int>(std::lroundf(5.0f + amp * 11.0f));
-        int mouthW = static_cast<int>(std::lroundf(24.0f + amp * 12.0f));
-        int r = std::min(5, mouthH / 2);
-        int mx = 64 + mouthX - mouthW / 2;
-        int my = 94 + vShift + mouthY - mouthH / 2;
-        fbFillRoundRect(fb, mx, my, mouthW, mouthH, r, true);
-        if (mouthW > 4 && mouthH > 4) {
-            fbFillRoundRect(fb, mx + 2, my + 2, mouthW - 4, mouthH - 4, std::max(0, r - 1), false);
-        }
+  if (!initSpeakerI2S() || !psramFound() || !initCamera() || !initMicI2S()) {
+    renderFace(FACE_ERROR);
+    while (true) delay(1000);
+  }
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  unsigned long startAttempt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 10000) {
+    delay(300);
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.begin(WIFI_SSID_2, WIFI_PASSWORD_2);
+    startAttempt = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 12000) {
+      delay(300);
+    }
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    delay(2000);
+    ESP.restart();
+  }
+
+  renderFace(FACE_IDLE);
+  lastBlinkMs = millis();
+
+  isJarvisActive = true;
+  renderFace(FACE_SPEAK);
+  speakWithChosenVoice("Hallo, ich bin dein KI-Bot.");
+  renderFace(FACE_IDLE);
+}
+
+// ================= HAUPTSCHLEIFE =================
+void loop() {
+  if (!isBlinking && (millis() - lastBlinkMs > BLINK_INTERVAL_MS)) {
+    isBlinking = true;
+    renderFace(FACE_BLINK);
+    lastBlinkMs = millis();
+  } else if (isBlinking && (millis() - lastBlinkMs > 140)) {
+    isBlinking = false;
+    renderFace(FACE_IDLE);
+    lastBlinkMs = millis();
+  }
+
+  if (!isBlinking && (millis() - lastTrackMs > TRACK_INTERVAL_MS)) {
+    lastTrackMs = millis();
+    trackFaceWithCamera();
+  }
+
+  uint8_t chunk[VAD_CHUNK_BYTES];
+  size_t bytesRead = 0;
+  i2s_channel_read(i2sMicChan, chunk, VAD_CHUNK_BYTES, &bytesRead, portMAX_DELAY);
+  bool voiceTriggered = false;
+
+  if (bytesRead == VAD_CHUNK_BYTES) {
+    uint32_t avgAmp = processMicChunk(chunk, bytesRead);
+    pushPreRollChunk(chunk);
+
+    if (avgAmp >= VAD_START_THRESHOLD) {
+      if (++vadHitCount >= VAD_TRIGGER_HITS) voiceTriggered = true;
     } else {
-        fbDrawQuadCurve(fb, 48 + mouthX, 98 + vShift + mouthY, 64 + mouthX, 88 + vShift + mouthY, 80 + mouthX, 98 + vShift + mouthY, 1, true);
+      vadHitCount = 0;
+    }
+  }
+
+  if (voiceTriggered || (digitalRead(BUTTON_PIN) == LOW)) {
+    if (digitalRead(BUTTON_PIN) == LOW) {
+      isJarvisActive = true;
+    }
+    if (isJarvisActive) {
+      renderFace(FACE_LISTEN);
+    }
+    size_t wavLen = 0;
+    uint8_t* wavBuf = recordAudioWithVAD(&wavLen);
+    if (!wavBuf) {
+      flushMicBuffer();
+      renderFace(FACE_IDLE);
+      return;
     }
 
-    fbDrawBattery(fb, 4, now_ms);
+    if (isJarvisActive) {
+      renderFace(FACE_THINK);
+    }
+    camera_fb_t* fb = captureSharpPhoto();
+    if (!fb) {
+      restoreTrackingCamera();
+      free(wavBuf);
+      renderFace(FACE_ERROR);
+      delay(1200);
+      flushMicBuffer();
+      renderFace(FACE_IDLE);
+      return;
+    }
+
+    askAndSpeakWithChosenVoice(fb->buf, fb->len, wavBuf, wavLen);
+    esp_camera_fb_return(fb);
+    restoreTrackingCamera();
+    free(wavBuf);
+
+    delay(350);
+    flushMicBuffer();
+    renderFace(FACE_IDLE);
+    lastBlinkMs = millis();
+    isBlinking = false;
+  }
 }
-
-static void FaceRenderTask(void* arg) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(arg);
-    static uint8_t fb[128 * 16] = {};
-    static uint8_t prev_fb[128 * 16] = {};
-    bool force_full = true;
-    bool was_face_mode = true;
-
-    float gx = 0.0f, gy = 0.0f;
-    float target_gx = 0.0f, target_gy = 0.0f;
-    int64_t last_blink_ms = 0;
-    int64_t last_gaze_ms = 0;
-    int gaze_step = 0;
-    static int64_t idle_start_ms = 0;
-
-    static const float gaze_points[][2] = {
-        { 0.0f,  0.0f}, {-0.45f, -0.10f}, { 0.0f,  0.0f}, { 0.45f, -0.10f}, { 0.0f,  0.20f},
-    };
-
-    renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0);
-    if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
-    p->top_left_byte = fb[0];
-    for (uint8_t page = 0; page < 16; page++) {
-        uint8_t col_cmds[2] = {0x00, 0x10};
-        esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
-        esp_lcd_panel_io_tx_color(p->io, -1, fb + page * 128, 128);
-    }
-    if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-    std::memcpy(prev_fb, fb, sizeof(fb));
-    force_full = false;
-
-    vTaskDelay(pdMS_TO_TICKS(350));
-
-    while (true) {
-        int64_t now_ms = esp_timer_get_time() / 1000LL;
-        auto state = Application::GetInstance().GetDeviceState();
-        bool want_face = (state != kDeviceStateWifiConfiguring && state != kDeviceStateActivating && state != kDeviceStateUpgrading);
-
-        if (!want_face) {
-            if (was_face_mode) {
-                if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
-                sh1107_clear_all(p);
-                if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-                p->face_mode.store(false);
-                was_face_mode = false;
-                force_full = true;
-            }
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
-        }
-
-        if (!was_face_mode) {
-            p->face_mode.store(true);
-            was_face_mode = true;
-            force_full = true;
-        }
-
-        static bool was_listening = false;
-        FaceMood mood = FaceMood::Idle;
-        int64_t last_audio = p->last_audio_output_ms.load();
-        bool audio_actually_playing = (now_ms - last_audio) < 300;
-
-        if (state == kDeviceStateListening) {
-            mood = FaceMood::Listen;
-            was_listening = true;
-        } else if (state == kDeviceStateSpeaking && audio_actually_playing) {
-            mood = FaceMood::Speak;
-            was_listening = false;
-        } else if (state == kDeviceStateSpeaking && !audio_actually_playing) {
-            mood = FaceMood::Think;
-        } else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) {
-            mood = FaceMood::Think;
-        } else if (state == kDeviceStateFatalError) {
-            mood = FaceMood::Error;
-        } else if (was_listening && state == kDeviceStateIdle) {
-            mood = FaceMood::Think;
-        }
-
-        bool tracking_now = p->track_active.load();
-        if (tracking_now) {
-            if (mood == FaceMood::Idle || mood == FaceMood::Listen || mood == FaceMood::Speak) {
-                target_gx = std::clamp(static_cast<float>(p->track_gx_milli.load()) / 1000.0f, -1.0f, 1.0f);
-                target_gy = std::clamp(static_cast<float>(p->track_gy_milli.load()) / 1000.0f, -1.0f, 1.0f);
-            } else { target_gx = 0.0f; target_gy = 0.0f; }
-        } else if (mood == FaceMood::Idle) {
-            if (now_ms - last_gaze_ms > 2800) {
-                gaze_step = (gaze_step + 1) % 5;
-                target_gx = gaze_points[gaze_step][0];
-                target_gy = gaze_points[gaze_step][1];
-                last_gaze_ms = now_ms;
-            }
-        } else { target_gx = 0.0f; target_gy = 0.0f; }
-
-        gx += (target_gx - gx) * (tracking_now ? 0.55f : 0.22f);
-        gy += (target_gy - gy) * (tracking_now ? 0.55f : 0.22f);
-
-        FunnyFace funny = FunnyFace::None;
-        if (mood == FaceMood::Idle) {
-            if (state != kDeviceStateIdle) idle_start_ms = now_ms;
-            if (idle_start_ms == 0) idle_start_ms = now_ms;
-            int64_t idle_duration = now_ms - idle_start_ms;
-            if (idle_duration >= 900000LL && idle_duration < 925000LL) {
-                funny = FunnyFace::MiniPong;
-            } else if (idle_duration >= 925000LL) {
-                idle_start_ms = now_ms;
-            } else {
-                int64_t cycle = (now_ms / 1000LL) % 20LL;
-                if (cycle >= 12LL && cycle < 15LL) {
-                    int face_idx = static_cast<int>(((now_ms / 1000LL) / 20LL) % 4LL);
-                    switch (face_idx) {
-                        case 0: funny = FunnyFace::WinkTongue; break;
-                        case 1: funny = FunnyFace::CrossEyed; break;
-                        case 2: funny = FunnyFace::HappyLaugh; break;
-                        case 3: funny = FunnyFace::GoofySurprise; break;
-                    }
-                }
-            }
-        } else { idle_start_ms = now_ms; }
-
-        bool blinking = false;
-        if (mood == FaceMood::Idle && funny == FunnyFace::None) {
-            int64_t since_blink = now_ms - last_blink_ms;
-            if (since_blink >= 3800 && since_blink < 3940) blinking = true;
-            else if (since_blink >= 3940) last_blink_ms = now_ms;
-        }
-
-        renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms);
-
-        for (uint8_t page = 0; page < 16; page++) {
-            const uint8_t* row = fb + page * 128;
-            if (force_full || std::memcmp(row, prev_fb + page * 128, 128) != 0) {
-                if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
-                if (page == 0) p->top_left_byte = row[0];
-                uint8_t col_cmds[2] = {0x00, 0x10};
-                esp_lcd_panel_io_tx_param(p->io, 0xB0 | page, col_cmds, 2);
-                esp_lcd_panel_io_tx_color(p->io, -1, row, 128);
-                if (p->io_mutex) xSemaphoreGive(p->io_mutex);
-                std::memcpy(prev_fb + page * 128, row, 128);
-            }
-        }
-        force_full = false;
-        vTaskDelay(pdMS_TO_TICKS(40));
-    }
-}
-
-static void CameraTrackTask(void* arg) {
-    auto* p = reinterpret_cast<Sh1107Panel*>(arg);
-    constexpr int GW = 32, GH = 24, N = GW * GH, HIST_LEN = 5;
-    static uint8_t curr[N] = {}, hist[HIST_LEN][N] = {}, bg[N] = {};
-    vTaskDelay(pdMS_TO_TICKS(1200));
-
-    sensor_t* sensor = esp_camera_sensor_get();
-    if (!sensor) { vTaskDelete(nullptr); return; }
-
-    int warmup_frames = 0, hist_idx = 0;
-    [[maybe_unused]] int miss_count = 0;
-    int64_t last_motion_ms = 0;
-    float smooth_gx = 0.0f, smooth_gy = 0.0f, last_cx = 0.5f, last_cy = 0.5f;
-
-    while (true) {
-        if (!p->face_mode.load()) { vTaskDelay(pdMS_TO_TICKS(120)); continue; }
-        bool sampled = false;
-        if (!p->camera_lock || xSemaphoreTake(p->camera_lock, pdMS_TO_TICKS(15)) == pdTRUE) {
-            camera_fb_t* fb = esp_camera_fb_get();
-            if (fb) {
-                size_t expected_len = static_cast<size_t>(fb->width) * static_cast<size_t>(fb->height) * 2U;
-                if (fb->format == PIXFORMAT_RGB565 && fb->width >= GW && fb->height >= GH && fb->len >= expected_len) {
-                    const uint16_t* pixels = reinterpret_cast<const uint16_t*>(fb->buf);
-                    int w = static_cast<int>(fb->width), h = static_cast<int>(fb->height);
-                    for (int gy_i = 0; gy_i < GH; gy_i++) {
-                        int py = (gy_i * h) / GH + (h / (GH * 2));
-                        for (int gx_i = 0; gx_i < GW; gx_i++) {
-                            int px = (gx_i * w) / GW + (w / (GW * 2));
-                            uint16_t raw = pixels[py * w + px];
-                            uint16_t pix = static_cast<uint16_t>((raw >> 8) | (raw << 8));
-                            int r = (pix >> 11) & 0x1F, g = (pix >> 5) & 0x3F, b = pix & 0x1F;
-                            curr[gy_i * GW + gx_i] = static_cast<uint8_t>(std::min(255, (r * 5 + g * 5 + b * 2) >> 1));
-                        }
-                    }
-                    sampled = true;
-                }
-                esp_camera_fb_return(fb);
-            }
-            if (p->camera_lock) xSemaphoreGive(p->camera_lock);
-        }
-
-        if (!sampled) {
-            if (++miss_count == 30) {
-                ESP_LOGW(TAG, "Kamera liefert aktuell keine RGB565-Frames fuer Tracking");
-            }
-            vTaskDelay(pdMS_TO_TICKS(40));
-            continue;
-        }
-        miss_count = 0;
-
-        if (warmup_frames < HIST_LEN) {
-            std::memcpy(hist[warmup_frames], curr, N);
-            if (warmup_frames == 0) std::memcpy(bg, curr, N);
-            warmup_frames++;
-            vTaskDelay(pdMS_TO_TICKS(40));
-            continue;
-        }
-
-        const uint8_t* prev_slow = hist[hist_idx];
-        const uint8_t* prev_fast = hist[(hist_idx + HIST_LEN - 2) % HIST_LEN];
-        int sum_curr = 0, sum_prev = 0;
-        for (int i = 0; i < N; i++) { sum_curr += curr[i]; sum_prev += prev_slow[i]; }
-        if (std::abs(sum_curr - sum_prev) / N > 38) {
-            for (int k = 0; k < HIST_LEN; k++) std::memcpy(hist[k], curr, N);
-            for (int i = 0; i < N; i++) bg[i] = static_cast<uint8_t>((bg[i] * 7 + curr[i]) >> 3);
-            vTaskDelay(pdMS_TO_TICKS(40));
-            continue;
-        }
-
-        int64_t sum_mx = 0, sum_my = 0, sum_mw = 0, sum_fx = 0, sum_fy = 0, sum_fw = 0;
-        int motion_cells = 0, fg_cells = 0;
-
-        for (int y = 1; y < GH - 1; y++) {
-            for (int x = 1; x < GW - 1; x++) {
-                int idx = y * GW + x;
-                int dm = std::max(std::abs(curr[idx] - prev_fast[idx]), std::abs(curr[idx] - prev_slow[idx]));
-                int df = std::abs(curr[idx] - bg[idx]);
-                if (dm >= 6) { sum_mx += x * (dm - 3); sum_my += y * (dm - 3); sum_mw += (dm - 3); motion_cells++; }
-                else { bg[idx] = (bg[idx] * 31 + curr[idx]) >> 5; }
-
-                if (df >= 13) {
-                    float dx_n = static_cast<float>(x) / (GW - 1.0f) - last_cx;
-                    float dy_n = static_cast<float>(y) / (GH - 1.0f) - last_cy;
-                    if (dx_n * dx_n + dy_n * dy_n <= 0.25f) { sum_fx += x * (df - 9); sum_fy += y * (df - 9); sum_fw += (df - 9); fg_cells++; }
-                }
-            }
-        }
-
-        std::memcpy(hist[hist_idx], curr, N);
-        hist_idx = (hist_idx + 1) % HIST_LEN;
-        int64_t now_ms = esp_timer_get_time() / 1000LL;
-
-        if (motion_cells >= 2 && sum_mw >= 14) {
-            last_cx = last_cx * 0.25f + (static_cast<float>(sum_mx) / (sum_mw * (GW - 1.0f))) * 0.75f;
-            last_cy = last_cy * 0.25f + (static_cast<float>(sum_my) / (sum_mw * (GW - 1.0f))) * 0.75f;
-            last_motion_ms = now_ms;
-        } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500 && fg_cells >= 3 && sum_fw >= 35) {
-            last_cx = last_cx * 0.65f + (static_cast<float>(sum_fx) / (sum_fw * (GW - 1.0f))) * 0.35f;
-            last_cy = last_cy * 0.65f + (static_cast<float>(sum_fy) / (sum_fw * (GW - 1.0f))) * 0.35f;
-        }
-
-        if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500) {
-#if CAMERA_TRACK_INVERT_X
-            float raw_x = 0.5f - last_cx;
-#else
-            float raw_x = last_cx - 0.5f;
-#endif
-#if CAMERA_TRACK_INVERT_Y
-            float raw_y = 0.5f - last_cy;
-#else
-            float raw_y = last_cy - 0.5f;
-#endif
-            smooth_gx = smooth_gx * 0.30f + std::clamp(raw_x * 4.2f, -1.0f, 1.0f) * 0.70f;
-            smooth_gy = smooth_gy * 0.30f + std::clamp(raw_y * 3.4f, -1.0f, 1.0f) * 0.70f;
-            p->track_gx_milli.store(static_cast<int>(std::lroundf(smooth_gx * 1000.0f)));
-            p->track_gy_milli.store(static_cast<int>(std::lroundf(smooth_gy * 1000.0f)));
-            p->track_active.store(true);
-        } else { p->track_active.store(false); }
-
-        vTaskDelay(pdMS_TO_TICKS(40));
-    }
-}
-
-class TrackableEsp32Camera : public Esp32Camera {
-private:
-    SemaphoreHandle_t lock_;
-public:
-    TrackableEsp32Camera(const camera_config_t& config, SemaphoreHandle_t lock) : Esp32Camera(config), lock_(lock) {}
-    bool Capture() override {
-        if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
-        bool ok = Esp32Camera::Capture();
-        if (lock_) xSemaphoreGive(lock_);
-        return ok;
-    }
-};
-
-class TrackableAudioCodec : public NoAudioCodecSimplexPdm {
-private:
-    std::atomic<int64_t>& last_audio_ms_;
-
-public:
-    TrackableAudioCodec(int input_sample_rate, int output_sample_rate,
-                        gpio_num_t bclk, gpio_num_t lrck, gpio_num_t dout,
-                        gpio_num_t mic_sck, gpio_num_t mic_din,
-                        std::atomic<int64_t>& last_audio_ms)
-        : NoAudioCodecSimplexPdm(input_sample_rate, output_sample_rate, bclk, lrck, dout, mic_sck, mic_din),
-          last_audio_ms_(last_audio_ms) {}
-
-    void OutputData(std::vector<int16_t>& data) override {
-        NoAudioCodecSimplexPdm::OutputData(data);
-        if (!data.empty()) {
-            last_audio_ms_.store(esp_timer_get_time() / 1000LL);
-        }
-    }
-};
-
-class XiaoS3SenseBoard : public WifiBoard {
-private:
-    i2c_master_bus_handle_t display_i2c_bus_ = nullptr;
-    esp_lcd_panel_io_handle_t panel_io_ = nullptr;
-    esp_lcd_panel_handle_t panel_ = nullptr;
-    SemaphoreHandle_t camera_lock_ = nullptr;
-    Display* display_ = nullptr;
-    Esp32Camera* camera_ = nullptr;
-    Button boot_button_;
-    Button touch_button_;
-
-    void InitializeDisplayI2c() {
-        i2c_master_bus_config_t bus_config = {
-            .i2c_port = I2C_NUM_0,
-            .sda_io_num = DISPLAY_SDA_PIN,
-            .scl_io_num = DISPLAY_SCL_PIN,
-            .clk_source = I2C_CLK_SRC_DEFAULT,
-            .glitch_ignore_cnt = 7,
-            .flags = { .enable_internal_pullup = true },
-        };
-        ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &display_i2c_bus_));
-    }
-
-    void InitializeOledDisplay() {
-        esp_lcd_panel_io_i2c_config_t io_config = {};
-        io_config.dev_addr = 0x3C;
-        io_config.scl_speed_hz = 400 * 1000;
-        io_config.control_phase_bytes = 1;
-        io_config.dc_bit_offset = 6;
-        io_config.lcd_cmd_bits = 8;
-        io_config.lcd_param_bits = 8;
-        ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
-        ESP_ERROR_CHECK(esp_lcd_new_panel_sh1107_128x128(panel_io_, &panel_));
-        ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
-        ESP_ERROR_CHECK(esp_lcd_panel_init(panel_));
-        ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
-
-        display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
-        xTaskCreate(FaceRenderTask, "bot_face", 6144, reinterpret_cast<Sh1107Panel*>(panel_), 3, nullptr);
-    }
-
-    void InitializeButtons() {
-        auto handle_click = [this]() {
-            auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) { EnterWifiConfigMode(); return; }
-            app.ToggleChatState();
-        };
-        boot_button_.OnClick(handle_click);
-        touch_button_.OnClick(handle_click);
-    }
-
-    void InitializeCamera() {
-        camera_lock_ = xSemaphoreCreateMutex();
-        if (panel_) reinterpret_cast<Sh1107Panel*>(panel_)->camera_lock = camera_lock_;
-
-        camera_config_t config = {};
-        config.ledc_channel = LEDC_CHANNEL_0;
-        config.ledc_timer = LEDC_TIMER_0;
-        config.pin_d0 = CAMERA_PIN_D0; config.pin_d1 = CAMERA_PIN_D1;
-        config.pin_d2 = CAMERA_PIN_D2; config.pin_d3 = CAMERA_PIN_D3;
-        config.pin_d4 = CAMERA_PIN_D4; config.pin_d5 = CAMERA_PIN_D5;
-        config.pin_d6 = CAMERA_PIN_D6; config.pin_d7 = CAMERA_PIN_D7;
-        config.pin_xclk = CAMERA_PIN_XCLK; config.pin_pclk = CAMERA_PIN_PCLK;
-        config.pin_vsync = CAMERA_PIN_VSYNC; config.pin_href = CAMERA_PIN_HREF;
-        config.pin_sccb_sda = CAMERA_PIN_SIOD; config.pin_sccb_scl = CAMERA_PIN_SIOC;
-        config.sccb_i2c_port = 1;
-        config.xclk_freq_hz = 16000000;
-        config.pixel_format = PIXFORMAT_RGB565;
-        config.frame_size = FRAMESIZE_QVGA;
-        config.jpeg_quality = 12;
-        config.fb_count = 3;
-        config.fb_location = CAMERA_FB_IN_PSRAM;
-        config.grab_mode = CAMERA_GRAB_LATEST;
-
-        camera_ = new TrackableEsp32Camera(config, camera_lock_);
-        xTaskCreate(CameraTrackTask, "cam_track", 6144, reinterpret_cast<Sh1107Panel*>(panel_), 2, nullptr);
-    }
-
-    void EnsurePresetWifiCredentials() {
-        struct WifiPreset { const char* ssid; const char* password; };
-        static constexpr WifiPreset presets[] = {
-            {"1. FC Union Berlin", "4825794708509740"},
-            {"S26 von Christian", "PA TY 320"},
-            {"FRITZ!Box 7590 NR", "67166544894750629772"},
-        };
-        auto& ssid_manager = SsidManager::GetInstance();
-        const auto& saved = ssid_manager.GetSsidList();
-        for (const auto& preset : presets) {
-            bool exists = false;
-            for (const auto& item : saved) {
-                if (item.ssid == preset.ssid && item.password == preset.password) { exists = true; break; }
-            }
-            if (!exists) ssid_manager.AddSsid(preset.ssid, preset.password);
-        }
-    }
-
-public:
-    XiaoS3SenseBoard() : boot_button_(BOOT_BUTTON_GPIO), touch_button_(TOUCH_BUTTON_GPIO) {
-        InitializeDisplayI2c();
-        InitializeOledDisplay();
-        InitializeCamera();
-        InitializeButtons();
-    }
-
-    virtual void StartNetwork() override {
-        EnsurePresetWifiCredentials();
-        WifiBoard::StartNetwork();
-    }
-
-    virtual AudioCodec* GetAudioCodec() override {
-        static TrackableAudioCodec audio_codec(
-            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
-            AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,
-            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_DIN,
-            reinterpret_cast<Sh1107Panel*>(panel_)->last_audio_output_ms
-        );
-        return &audio_codec;
-    }
-
-    virtual Display* GetDisplay() override { return display_; }
-    virtual Camera* GetCamera() override { return camera_; }
-};
-
-DECLARE_BOARD(XiaoS3SenseBoard);
