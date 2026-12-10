@@ -149,17 +149,13 @@ static esp_err_t sh1107_mirror(esp_lcd_panel_t* panel, bool mirror_x, bool mirro
     return err;
 }
 
-static esp_err_t sh1107_swap_xy(esp_lcd_panel_t* panel, bool swap_axes) {
-    return ESP_OK;
-}
-
+static esp_err_t sh1107_swap_xy(esp_lcd_panel_t* panel, bool swap_axes) { return ESP_OK; }
 static esp_err_t sh1107_set_gap(esp_lcd_panel_t* panel, int x_gap, int y_gap) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
     p->x_gap = x_gap;
     p->y_gap = y_gap;
     return ESP_OK;
 }
-
 static esp_err_t sh1107_invert_color(esp_lcd_panel_t* panel, bool invert) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
     if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
@@ -167,7 +163,6 @@ static esp_err_t sh1107_invert_color(esp_lcd_panel_t* panel, bool invert) {
     if (p->io_mutex) xSemaphoreGive(p->io_mutex);
     return err;
 }
-
 static esp_err_t sh1107_disp_on_off(esp_lcd_panel_t* panel, bool on_off) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
     if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
@@ -196,7 +191,6 @@ static esp_err_t esp_lcd_new_panel_sh1107_128x128(esp_lcd_panel_io_handle_t io, 
     return ESP_OK;
 }
 
-// ================= 128x128 BOT-GESICHT RENDERER =================
 enum class FaceMood { Idle, Listen, Think, Speak, Error };
 enum class FunnyFace { None = 0, WinkTongue = 1, CrossEyed = 2, HappyLaugh = 3, GoofySurprise = 4, MiniPong = 5 };
 
@@ -212,9 +206,7 @@ static void fbFillCircle(uint8_t* fb, int cx, int cy, int r, bool on) {
     int r2 = r * r;
     for (int dy = -r; dy <= r; dy++) {
         for (int dx = -r; dx <= r; dx++) {
-            if (dx * dx + dy * dy <= r2) {
-                fbSetPixel(fb, cx + dx, cy + dy, on);
-            }
+            if (dx * dx + dy * dy <= r2) fbSetPixel(fb, cx + dx, cy + dy, on);
         }
     }
 }
@@ -224,19 +216,10 @@ static void fbFillRoundRect(uint8_t* fb, int x, int y, int w, int h, int r, bool
     for (int j = 0; j < h; j++) {
         for (int i = 0; i < w; i++) {
             bool inside = true;
-            if (i < r && j < r) {
-                int dx = r - 1 - i, dy = r - 1 - j;
-                inside = (dx * dx + dy * dy <= r * r);
-            } else if (i >= w - r && j < r) {
-                int dx = i - (w - r), dy = r - 1 - j;
-                inside = (dx * dx + dy * dy <= r * r);
-            } else if (i < r && j >= h - r) {
-                int dx = r - 1 - i, dy = j - (h - r);
-                inside = (dx * dx + dy * dy <= r * r);
-            } else if (i >= w - r && j >= h - r) {
-                int dx = i - (w - r), dy = j - (h - r);
-                inside = (dx * dx + dy * dy <= r * r);
-            }
+            if (i < r && j < r) { int dx = r - 1 - i, dy = r - 1 - j; inside = (dx * dx + dy * dy <= r * r); }
+            else if (i >= w - r && j < r) { int dx = i - (w - r), dy = r - 1 - j; inside = (dx * dx + dy * dy <= r * r); }
+            else if (i < r && j >= h - r) { int dx = r - 1 - i, dy = j - (h - r); inside = (dx * dx + dy * dy <= r * r); }
+            else if (i >= w - r && j >= h - r) { int dx = i - (w - r), dy = j - (h - r); inside = (dx * dx + dy * dy <= r * r); }
             if (inside) fbSetPixel(fb, x + i, y + j, on);
         }
     }
@@ -264,28 +247,16 @@ static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1,
 }
 
 static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
-    for (int x = 102; x <= 121; x++) {
-        fbSetPixel(fb, x, 4, true);
-        fbSetPixel(fb, x, 13, true);
-    }
-    for (int y = 5; y <= 12; y++) {
-        fbSetPixel(fb, 102, y, true);
-        fbSetPixel(fb, 121, y, true);
-    }
-    for (int y = 7; y <= 10; y++) {
-        fbSetPixel(fb, 122, y, true);
-        fbSetPixel(fb, 123, y, true);
-    }
+    for (int x = 102; x <= 121; x++) { fbSetPixel(fb, x, 4, true); fbSetPixel(fb, x, 13, true); }
+    for (int y = 5; y <= 12; y++) { fbSetPixel(fb, 102, y, true); fbSetPixel(fb, 121, y, true); }
+    for (int y = 7; y <= 10; y++) { fbSetPixel(fb, 122, y, true); fbSetPixel(fb, 123, y, true); }
     int anim_level = static_cast<int>((now_ms / 450LL) % 5LL);
     int active_level = (anim_level == 0) ? 4 : anim_level;
-
     for (int b = 0; b < 4; b++) {
         if (b < active_level) {
             int bx = 104 + b * 4;
             for (int by = 6; by <= 11; by++) {
-                for (int subx = 0; subx < 3; subx++) {
-                    fbSetPixel(fb, bx + subx, by, true);
-                }
+                for (int subx = 0; subx < 3; subx++) { fbSetPixel(fb, bx + subx, by, true); }
             }
         }
     }
@@ -302,69 +273,13 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         int w = 34;
         int h = (mood == FaceMood::Error) ? 14 : 32;
         fbFillRoundRect(fb, cx - w / 2, cy - h / 2, w, h, (mood == FaceMood::Error) ? 5 : 10, true);
-
         int clampedPy = halfOpen ? std::clamp(eyePy, -2, 2) : eyePy;
         fbFillCircle(fb, cx + eyePx, cy + clampedPy, 6, false);
         fbFillCircle(fb, cx + eyePx - 2, cy + clampedPy - 2, 2, true);
     };
 
     if (mood == FaceMood::Idle && funny != FunnyFace::None) {
-        if (funny == FunnyFace::MiniPong) {
-            static float p_ballX = 64.0f;
-            static float p_ballY = 64.0f;
-            static float p_vx = 2.0f;
-            static float p_vy = 1.4f;
-            static float p_paddleLY = 50.0f;
-            static float p_paddleRY = 50.0f;
-
-            p_ballX += p_vx;
-            p_ballY += p_vy;
-
-            if (p_ballY <= 12.0f) { p_ballY = 12.0f; p_vy = -p_vy; }
-            if (p_ballY >= 116.0f) { p_ballY = 116.0f; p_vy = -p_vy; }
-
-            // Linker Schläger (x = 8)
-            if (p_ballX <= 14.0f && p_ballX >= 8.0f) {
-                if (p_ballY >= p_paddleLY - 12 && p_ballY <= p_paddleLY + 12) {
-                    p_ballX = 14.0f;
-                    p_vx = -p_vx;
-                }
-            }
-            // Rechter Schläger (x = 116)
-            if (p_ballX >= 114.0f && p_ballX <= 120.0f) {
-                if (p_ballY >= p_paddleRY - 12 && p_ballY <= p_paddleRY + 12) {
-                    p_ballX = 114.0f;
-                    p_vx = -p_vx;
-                }
-            }
-
-            // Punkt erzielt / Reset zur Mitte
-            if (p_ballX < 4.0f || p_ballX > 124.0f) {
-                p_ballX = 64.0f;
-                p_ballY = 64.0f;
-                p_vx = (p_vx > 0) ? -2.0f : 2.0f;
-            }
-
-            p_paddleLY += (p_ballY - p_paddleLY) * 0.18f;
-            p_paddleRY += (p_ballY - p_paddleRY) * 0.12f;
-            p_paddleLY = std::clamp(p_paddleLY, 16.0f, 108.0f);
-            p_paddleRY = std::clamp(p_paddleRY, 16.0f, 108.0f);
-
-            // Netz in der Mitte gestrichelt
-            for (int y = 10; y < 118; y += 8) {
-                fbSetPixel(fb, 64, y, true);
-                fbSetPixel(fb, 64, y + 1, true);
-            }
-            // Linke und rechte Paddle
-            fbFillRoundRect(fb, 8, static_cast<int>(p_paddleLY) - 11, 4, 22, 2, true);
-            fbFillRoundRect(fb, 116, static_cast<int>(p_paddleRY) - 11, 4, 22, 2, true);
-            // Ball
-            fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
-            // Score-Anzeige
-            fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
-            fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
-            fbDrawBattery(fb, 4, now_ms);
-        } else if (funny == FunnyFace::WinkTongue) {
+        if (funny == FunnyFace::WinkTongue) {
             fbDrawQuadCurve(fb, 20, 21, 38, 13, 54, 21, 1, true);
             fbDrawQuadCurve(fb, 75, 25, 90, 22, 106, 27, 1, true);
             drawEyeCustom(38, 50, false, -2, -1);
@@ -377,7 +292,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbDrawQuadCurve(fb, 20, 18, 38, 12, 54, 20, 1, true);
             fbDrawThickLine(fb, 74, 29, 106, 23, 1, true);
             drawEyeCustom(38, 50, false, 9, -3);
-            drawEyeCustom(90, 50, false, -9, 3);
+            drawEyeCustom(90, 50, false, -8, 3);
             fbDrawQuadCurve(fb, 42, 92, 53, 83, 64, 92, 1, true);
             fbDrawQuadCurve(fb, 64, 92, 75, 101, 86, 92, 1, true);
         } else if (funny == FunnyFace::HappyLaugh) {
@@ -391,16 +306,56 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         } else if (funny == FunnyFace::GoofySurprise) {
             fbDrawQuadCurve(fb, 20, 15, 38, 8, 54, 16, 1, true);
             fbDrawThickLine(fb, 75, 29, 106, 27, 1, true);
-            fbFillRoundRect(fb, 38 - 18, 50 - 18, 36, 36, 11, true);
+            fbFillRoundRect(fb, 20, 32, 36, 36, 11, true);
             fbFillCircle(fb, 40, 48, 7, false);
             fbFillCircle(fb, 38, 46, 2, true);
-            fbFillRoundRect(fb, 90 - 11, 52 - 8, 22, 16, 6, true);
+            fbFillRoundRect(fb, 79, 44, 22, 16, 6, true);
             fbFillCircle(fb, 89, 52, 4, false);
             fbFillCircle(fb, 88, 51, 1, true);
             fbFillRoundRect(fb, 66, 86, 16, 16, 8, true);
             fbFillRoundRect(fb, 70, 90, 8, 8, 4, false);
+        } else {
+            static float p_ballX = 64.0f;
+            static float p_ballY = 64.0f;
+            static float p_vx = 2.0f;
+            static float p_vy = 1.4f;
+            static float p_paddleLY = 50.0f;
+            static float p_paddleRY = 50.0f;
+
+            p_ballX += p_vx;
+            p_ballY += p_vy;
+            if (p_ballY <= 12.0f) { p_ballY = 12.0f; p_vy = -p_vy; }
+            if (p_ballY >= 116.0f) { p_ballY = 116.0f; p_vy = -p_vy; }
+
+            if (p_ballX <= 14.0f && p_ballX >= 8.0f) {
+                if (p_ballY >= p_paddleLY - 12 && p_ballY <= p_paddleLY + 12) {
+                    p_ballX = 14.0f; p_vx = -p_vx;
+                }
+            }
+            if (p_ballX >= 114.0f && p_ballX <= 120.0f) {
+                if (p_ballY >= p_paddleRY - 12 && p_ballY <= p_paddleRY + 12) {
+                    p_ballX = 114.0f; p_vx = -p_vx;
+                }
+            }
+            if (p_ballX < 4.0f || p_ballX > 124.0f) {
+                p_ballX = 64.0f; p_ballY = 64.0f; p_vx = (p_vx > 0) ? -2.0f : 2.0f;
+            }
+            p_paddleLY += (p_ballY - p_paddleLY) * 0.18f;
+            p_paddleRY += (p_ballY - p_paddleRY) * 0.12f;
+            p_paddleLY = std::clamp(p_paddleLY, 16.0f, 108.0f);
+            p_paddleRY = std::clamp(p_paddleRY, 16.0f, 108.0f);
+
+            for (int y = 10; y < 118; y += 8) {
+                fbSetPixel(fb, 64, y, true);
+                fbSetPixel(fb, 64, y + 1, true);
+            }
+            fbFillRoundRect(fb, 8, static_cast<int>(p_paddleLY) - 11, 4, 22, 2, true);
+            fbFillRoundRect(fb, 116, static_cast<int>(p_paddleRY) - 11, 4, 22, 2, true);
+            fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
+            fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
+            fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
+            fbDrawBattery(fb, 4, now_ms);
         }
-        fbDrawBattery(fb, 4, now_ms);
         return;
     }
 
@@ -411,10 +366,8 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
     int headX = static_cast<int>(std::lroundf(cgx * 5.0f));
     int headY = static_cast<int>(std::lroundf(cgy * 3.0f));
     int browLift = static_cast<int>(std::lroundf(cgy * 3.0f));
+    int vShift = 16; // Gesicht 16 Pixel nach unten verschoben
 
-    int vShift = 8; // Gesicht 8 Pixel nach unten verschoben
-
-    // 1. Augenbrauen (folgen mit leichter Kopf-Parallaxe)
     if (mood == FaceMood::Idle) {
         fbDrawQuadCurve(fb, 21 + headX, 24 + vShift + headY + browLift, 38 + headX, 19 + vShift + headY + browLift, 54 + headX, 24 + vShift + headY + browLift, 1, true);
         fbDrawQuadCurve(fb, 74 + headX, 24 + vShift + headY + browLift, 90 + headX, 19 + vShift + headY + browLift, 107 + headX, 24 + vShift + headY + browLift, 1, true);
@@ -434,14 +387,12 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         fbDrawThickLine(fb, 76 + headX, 28 + vShift + headY, 106 + headX, 20 + vShift + headY, 1, true);
     }
 
-    // 2. Augen & Pupillen
     float breath = (mood == FaceMood::Idle) ? std::sinf(now_ms * 0.003f) * 1.5f : 0.0f;
     int offsetY = static_cast<int>(std::lroundf(breath)) + headY;
 
     drawEyeCustom(38 + headX, 50 + vShift + offsetY, mood == FaceMood::Think, px, py);
     drawEyeCustom(90 + headX, 50 + vShift + offsetY, false, px, py);
 
-    // 3. Mund
     int mouthX = headX / 2;
     int mouthY = headY / 2;
     if (mood == FaceMood::Idle) {
@@ -461,7 +412,6 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         fbDrawQuadCurve(fb, 48 + mouthX, 98 + vShift + mouthY, 64 + mouthX, 88 + vShift + mouthY, 80 + mouthX, 98 + vShift + mouthY, 1, true);
     }
 
-    // Akku-Anzeige mit Lade-Animation im oberen rechten Eck
     fbDrawBattery(fb, 4, now_ms);
 }
 
@@ -477,14 +427,9 @@ static void FaceRenderTask(void* arg) {
     int64_t last_blink_ms = 0;
     int64_t last_gaze_ms = 0;
     int gaze_step = 0;
-    int64_t idle_start_ms = 0;
 
     static const float gaze_points[][2] = {
-        { 0.0f,  0.0f},
-        {-0.45f, -0.10f},
-        { 0.0f,  0.0f},
-        { 0.45f, -0.10f},
-        { 0.0f,  0.20f},
+        { 0.0f,  0.0f}, {-0.45f, -0.10f}, { 0.0f,  0.0f}, { 0.45f, -0.10f}, { 0.0f,  0.20f},
     };
 
     renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0);
@@ -504,10 +449,7 @@ static void FaceRenderTask(void* arg) {
     while (true) {
         int64_t now_ms = esp_timer_get_time() / 1000LL;
         auto state = Application::GetInstance().GetDeviceState();
-
-        bool want_face = (state != kDeviceStateWifiConfiguring &&
-                          state != kDeviceStateActivating &&
-                          state != kDeviceStateUpgrading);
+        bool want_face = (state != kDeviceStateWifiConfiguring && state != kDeviceStateActivating && state != kDeviceStateUpgrading);
 
         if (!want_face) {
             if (was_face_mode) {
@@ -530,29 +472,18 @@ static void FaceRenderTask(void* arg) {
 
         static bool was_listening = false;
         FaceMood mood = FaceMood::Idle;
-        if (state == kDeviceStateListening) {
-            mood = FaceMood::Listen;
-            was_listening = true;
-        } else if (state == kDeviceStateSpeaking) {
-            mood = FaceMood::Speak;
-            was_listening = false;
-        } else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) {
-            mood = FaceMood::Think;
-        } else if (state == kDeviceStateFatalError) {
-            mood = FaceMood::Error;
-        } else if (was_listening && state == kDeviceStateIdle) {
-            mood = FaceMood::Think;
-        }
+        if (state == kDeviceStateListening) { mood = FaceMood::Listen; was_listening = true; }
+        else if (state == kDeviceStateSpeaking) { mood = FaceMood::Speak; was_listening = false; }
+        else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) { mood = FaceMood::Think; }
+        else if (state == kDeviceStateFatalError) { mood = FaceMood::Error; }
+        else if (was_listening && state == kDeviceStateIdle) { mood = FaceMood::Think; }
 
         bool tracking_now = p->track_active.load();
         if (tracking_now) {
             if (mood == FaceMood::Idle || mood == FaceMood::Listen || mood == FaceMood::Speak) {
                 target_gx = std::clamp(static_cast<float>(p->track_gx_milli.load()) / 1000.0f, -1.0f, 1.0f);
                 target_gy = std::clamp(static_cast<float>(p->track_gy_milli.load()) / 1000.0f, -1.0f, 1.0f);
-            } else {
-                target_gx = 0.0f;
-                target_gy = 0.0f;
-            }
+            } else { target_gx = 0.0f; target_gy = 0.0f; }
         } else if (mood == FaceMood::Idle) {
             if (now_ms - last_gaze_ms > 2800) {
                 gaze_step = (gaze_step + 1) % 5;
@@ -560,24 +491,16 @@ static void FaceRenderTask(void* arg) {
                 target_gy = gaze_points[gaze_step][1];
                 last_gaze_ms = now_ms;
             }
-        } else {
-            target_gx = 0.0f;
-            target_gy = 0.0f;
-        }
+        } else { target_gx = 0.0f; target_gy = 0.0f; }
 
-        float follow_alpha = tracking_now ? 0.55f : 0.22f;
-        gx += (target_gx - gx) * follow_alpha;
-        gy += (target_gy - gy) * follow_alpha;
+        gx += (target_gx - gx) * (tracking_now ? 0.55f : 0.22f);
+        gy += (target_gy - gy) * (tracking_now ? 0.55f : 0.22f);
 
         FunnyFace funny = FunnyFace::None;
         if (mood == FaceMood::Idle) {
             static int64_t idle_start_ms = 0;
-            if (state != kDeviceStateIdle) {
-                idle_start_ms = now_ms;
-            }
-            if (idle_start_ms == 0) {
-                idle_start_ms = now_ms;
-            }
+            if (state != kDeviceStateIdle) idle_start_ms = now_ms;
+            if (idle_start_ms == 0) idle_start_ms = now_ms;
             int64_t idle_duration = now_ms - idle_start_ms;
             if (idle_duration >= 900000LL && idle_duration < 925000LL) {
                 funny = FunnyFace::MiniPong;
@@ -595,18 +518,13 @@ static void FaceRenderTask(void* arg) {
                     }
                 }
             }
-        } else {
-            idle_start_ms = now_ms;
-        }
+        } else { idle_start_ms = now_ms; }
 
         bool blinking = false;
         if (mood == FaceMood::Idle && funny == FunnyFace::None) {
             int64_t since_blink = now_ms - last_blink_ms;
-            if (since_blink >= 3800 && since_blink < 3940) {
-                blinking = true;
-            } else if (since_blink >= 3940) {
-                last_blink_ms = now_ms;
-            }
+            if (since_blink >= 3800 && since_blink < 3940) blinking = true;
+            else if (since_blink >= 3940) last_blink_ms = now_ms;
         }
 
         renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms);
@@ -624,46 +542,25 @@ static void FaceRenderTask(void* arg) {
             }
         }
         force_full = false;
-
         vTaskDelay(pdMS_TO_TICKS(40));
     }
 }
 
 static void CameraTrackTask(void* arg) {
     auto* p = reinterpret_cast<Sh1107Panel*>(arg);
-    constexpr int GW = 32;
-    constexpr int GH = 24;
-    constexpr int N = GW * GH;
-    constexpr int HIST_LEN = 5;
-    static uint8_t curr[N] = {};
-    static uint8_t hist[HIST_LEN][N] = {};
-    static uint8_t bg[N] = {};
-
+    constexpr int GW = 32, GH = 24, N = GW * GH, HIST_LEN = 5;
+    static uint8_t curr[N] = {}, hist[HIST_LEN][N] = {}, bg[N] = {};
     vTaskDelay(pdMS_TO_TICKS(1200));
 
     sensor_t* sensor = esp_camera_sensor_get();
-    if (!sensor) {
-        ESP_LOGW(TAG, "Keine Kamera erkannt - Augenverfolgung deaktiviert");
-        vTaskDelete(nullptr);
-        return;
-    }
-    ESP_LOGI(TAG, "Kamera-Augenverfolgung aktiv (PID=0x%04x)", sensor->id.PID);
+    if (!sensor) { vTaskDelete(nullptr); return; }
 
-    int warmup_frames = 0;
-    int hist_idx = 0;
-    int miss_count = 0;
+    int warmup_frames = 0, hist_idx = 0, miss_count = 0;
     int64_t last_motion_ms = 0;
-    float smooth_gx = 0.0f;
-    float smooth_gy = 0.0f;
-    float last_cx = 0.5f;
-    float last_cy = 0.5f;
+    float smooth_gx = 0.0f, smooth_gy = 0.0f, last_cx = 0.5f, last_cy = 0.5f;
 
     while (true) {
-        if (!p->face_mode.load()) {
-            vTaskDelay(pdMS_TO_TICKS(120));
-            continue;
-        }
-
+        if (!p->face_mode.load()) { vTaskDelay(pdMS_TO_TICKS(120)); continue; }
         bool sampled = false;
         if (!p->camera_lock || xSemaphoreTake(p->camera_lock, pdMS_TO_TICKS(15)) == pdTRUE) {
             camera_fb_t* fb = esp_camera_fb_get();
@@ -671,19 +568,15 @@ static void CameraTrackTask(void* arg) {
                 size_t expected_len = static_cast<size_t>(fb->width) * static_cast<size_t>(fb->height) * 2U;
                 if (fb->format == PIXFORMAT_RGB565 && fb->width >= GW && fb->height >= GH && fb->len >= expected_len) {
                     const uint16_t* pixels = reinterpret_cast<const uint16_t*>(fb->buf);
-                    int w = static_cast<int>(fb->width);
-                    int h = static_cast<int>(fb->height);
+                    int w = static_cast<int>(fb->width), h = static_cast<int>(fb->height);
                     for (int gy_i = 0; gy_i < GH; gy_i++) {
                         int py = (gy_i * h) / GH + (h / (GH * 2));
                         for (int gx_i = 0; gx_i < GW; gx_i++) {
                             int px = (gx_i * w) / GW + (w / (GW * 2));
                             uint16_t raw = pixels[py * w + px];
                             uint16_t pix = static_cast<uint16_t>((raw >> 8) | (raw << 8));
-                            int r = (pix >> 11) & 0x1F;
-                            int g = (pix >> 5) & 0x3F;
-                            int b = pix & 0x1F;
-                            int luma = (r * 5 + g * 5 + b * 2) >> 1;
-                            curr[gy_i * GW + gx_i] = static_cast<uint8_t>(std::min(255, luma));
+                            int r = (pix >> 11) & 0x1F, g = (pix >> 5) & 0x3F, b = pix & 0x1F;
+                            curr[gy_i * GW + gx_i] = static_cast<uint8_t>(std::min(255, (r * 5 + g * 5 + b * 2) >> 1));
                         }
                     }
                     sampled = true;
@@ -693,20 +586,11 @@ static void CameraTrackTask(void* arg) {
             if (p->camera_lock) xSemaphoreGive(p->camera_lock);
         }
 
-        if (!sampled) {
-            if (++miss_count == 30) {
-                ESP_LOGW(TAG, "Kamera liefert aktuell keine RGB565-Frames fuer Tracking");
-            }
-            vTaskDelay(pdMS_TO_TICKS(40));
-            continue;
-        }
-        miss_count = 0;
+        if (!sampled) { vTaskDelay(pdMS_TO_TICKS(40)); continue; }
 
         if (warmup_frames < HIST_LEN) {
             std::memcpy(hist[warmup_frames], curr, N);
-            if (warmup_frames == 0) {
-                std::memcpy(bg, curr, N);
-            }
+            if (warmup_frames == 0) std::memcpy(bg, curr, N);
             warmup_frames++;
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
@@ -714,57 +598,30 @@ static void CameraTrackTask(void* arg) {
 
         const uint8_t* prev_slow = hist[hist_idx];
         const uint8_t* prev_fast = hist[(hist_idx + HIST_LEN - 2) % HIST_LEN];
-
         int sum_curr = 0, sum_prev = 0;
-        for (int i = 0; i < N; i++) {
-            sum_curr += curr[i];
-            sum_prev += prev_slow[i];
-        }
-        int mean_diff = std::abs(sum_curr - sum_prev) / N;
-        if (mean_diff > 38) {
-            for (int k = 0; k < HIST_LEN; k++) {
-                std::memcpy(hist[k], curr, N);
-            }
-            for (int i = 0; i < N; i++) {
-                bg[i] = static_cast<uint8_t>((static_cast<int>(bg[i]) * 7 + curr[i]) >> 3);
-            }
+        for (int i = 0; i < N; i++) { sum_curr += curr[i]; sum_prev += prev_slow[i]; }
+        if (std::abs(sum_curr - sum_prev) / N > 38) {
+            for (int k = 0; k < HIST_LEN; k++) std::memcpy(hist[k], curr, N);
+            for (int i = 0; i < N; i++) bg[i] = static_cast<uint8_t>((bg[i] * 7 + curr[i]) >> 3);
             vTaskDelay(pdMS_TO_TICKS(40));
             continue;
         }
 
-        int64_t sum_mx = 0, sum_my = 0, sum_mw = 0;
-        int64_t sum_fx = 0, sum_fy = 0, sum_fw = 0;
-        int motion_cells = 0;
-        int fg_cells = 0;
+        int64_t sum_mx = 0, sum_my = 0, sum_mw = 0, sum_fx = 0, sum_fy = 0, sum_fw = 0;
+        int motion_cells = 0, fg_cells = 0;
 
         for (int y = 1; y < GH - 1; y++) {
             for (int x = 1; x < GW - 1; x++) {
                 int idx = y * GW + x;
-                int dm_fast = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(prev_fast[idx]));
-                int dm_slow = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(prev_slow[idx]));
-                int dm = std::max(dm_fast, dm_slow);
-                int df = std::abs(static_cast<int>(curr[idx]) - static_cast<int>(bg[idx]));
-
-                if (dm >= 6) {
-                    int w = dm - 3;
-                    sum_mx += static_cast<int64_t>(x) * w;
-                    sum_my += static_cast<int64_t>(y) * w;
-                    sum_mw += w;
-                    motion_cells++;
-                } else {
-                    bg[idx] = static_cast<uint8_t>((static_cast<int>(bg[idx]) * 31 + curr[idx]) >> 5);
-                }
+                int dm = std::max(std::abs(curr[idx] - prev_fast[idx]), std::abs(curr[idx] - prev_slow[idx]));
+                int df = std::abs(curr[idx] - bg[idx]);
+                if (dm >= 6) { sum_mx += x * (dm - 3); sum_my += y * (dm - 3); sum_mw += (dm - 3); motion_cells++; }
+                else { bg[idx] = (bg[idx] * 31 + curr[idx]) >> 5; }
 
                 if (df >= 13) {
                     float dx_n = static_cast<float>(x) / (GW - 1.0f) - last_cx;
                     float dy_n = static_cast<float>(y) / (GH - 1.0f) - last_cy;
-                    if (dx_n * dx_n + dy_n * dy_n <= 0.25f) {
-                        int fw = df - 9;
-                        sum_fx += static_cast<int64_t>(x) * fw;
-                        sum_fy += static_cast<int64_t>(y) * fw;
-                        sum_fw += fw;
-                        fg_cells++;
-                    }
+                    if (dx_n * dx_n + dy_n * dy_n <= 0.25f) { sum_fx += x * (df - 9); sum_fy += y * (df - 9); sum_fw += (df - 9); fg_cells++; }
                 }
             }
         }
@@ -774,16 +631,12 @@ static void CameraTrackTask(void* arg) {
         int64_t now_ms = esp_timer_get_time() / 1000LL;
 
         if (motion_cells >= 2 && sum_mw >= 14) {
-            float cx = static_cast<float>(sum_mx) / (static_cast<float>(sum_mw) * (GW - 1.0f));
-            float cy = static_cast<float>(sum_my) / (static_cast<float>(sum_mw) * (GH - 1.0f));
-            last_cx = last_cx * 0.25f + cx * 0.75f;
-            last_cy = last_cy * 0.25f + cy * 0.75f;
+            last_cx = last_cx * 0.25f + (static_cast<float>(sum_mx) / (sum_mw * (GW - 1.0f))) * 0.75f;
+            last_cy = last_cy * 0.25f + (static_cast<float>(sum_my) / (sum_mw * (GH - 1.0f))) * 0.75f;
             last_motion_ms = now_ms;
         } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500 && fg_cells >= 3 && sum_fw >= 35) {
-            float fcx = static_cast<float>(sum_fx) / (static_cast<float>(sum_fw) * (GW - 1.0f));
-            float fcy = static_cast<float>(sum_fy) / (static_cast<float>(sum_fw) * (GH - 1.0f));
-            last_cx = last_cx * 0.65f + fcx * 0.35f;
-            last_cy = last_cy * 0.65f + fcy * 0.35f;
+            last_cx = last_cx * 0.65f + (static_cast<float>(sum_fx) / (sum_fw * (GW - 1.0f))) * 0.35f;
+            last_cy = last_cy * 0.65f + (static_cast<float>(sum_fy) / (sum_fw * (GH - 1.0f))) * 0.35f;
         }
 
         if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500) {
@@ -797,16 +650,12 @@ static void CameraTrackTask(void* arg) {
 #else
             float raw_y = last_cy - 0.5f;
 #endif
-            float tgx = std::clamp(raw_x * 4.2f, -1.0f, 1.0f);
-            float tgy = std::clamp(raw_y * 3.4f, -1.0f, 1.0f);
-            smooth_gx = smooth_gx * 0.30f + tgx * 0.70f;
-            smooth_gy = smooth_gy * 0.30f + tgy * 0.70f;
+            smooth_gx = smooth_gx * 0.30f + std::clamp(raw_x * 4.2f, -1.0f, 1.0f) * 0.70f;
+            smooth_gy = smooth_gy * 0.30f + std::clamp(raw_y * 3.4f, -1.0f, 1.0f) * 0.70f;
             p->track_gx_milli.store(static_cast<int>(std::lroundf(smooth_gx * 1000.0f)));
             p->track_gy_milli.store(static_cast<int>(std::lroundf(smooth_gy * 1000.0f)));
             p->track_active.store(true);
-        } else {
-            p->track_active.store(false);
-        }
+        } else { p->track_active.store(false); }
 
         vTaskDelay(pdMS_TO_TICKS(40));
     }
@@ -815,11 +664,8 @@ static void CameraTrackTask(void* arg) {
 class TrackableEsp32Camera : public Esp32Camera {
 private:
     SemaphoreHandle_t lock_;
-
 public:
-    TrackableEsp32Camera(const camera_config_t& config, SemaphoreHandle_t lock)
-        : Esp32Camera(config), lock_(lock) {}
-
+    TrackableEsp32Camera(const camera_config_t& config, SemaphoreHandle_t lock) : Esp32Camera(config), lock_(lock) {}
     bool Capture() override {
         if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
         bool ok = Esp32Camera::Capture();
@@ -854,72 +700,46 @@ private:
     void InitializeOledDisplay() {
         esp_lcd_panel_io_i2c_config_t io_config = {};
         io_config.dev_addr = 0x3C;
-        io_config.on_color_trans_done = nullptr;
-        io_config.user_ctx = nullptr;
+        io_config.scl_speed_hz = 400 * 1000;
         io_config.control_phase_bytes = 1;
         io_config.dc_bit_offset = 6;
         io_config.lcd_cmd_bits = 8;
         io_config.lcd_param_bits = 8;
-        io_config.flags.dc_low_on_data = 0;
-        io_config.flags.disable_control_phase = 0;
-        io_config.scl_speed_hz = 400 * 1000;
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(display_i2c_bus_, &io_config, &panel_io_));
-
         ESP_ERROR_CHECK(esp_lcd_new_panel_sh1107_128x128(panel_io_, &panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_init(panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
-
         xTaskCreate(FaceRenderTask, "bot_face", 6144, reinterpret_cast<Sh1107Panel*>(panel_), 3, nullptr);
     }
 
     void InitializeButtons() {
-        boot_button_.OnClick([this]() {
+        auto handle_click = [this]() {
             auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) {
-                EnterWifiConfigMode();
-                return;
-            }
+            if (app.GetDeviceState() == kDeviceStateStarting) { EnterWifiConfigMode(); return; }
             app.ToggleChatState();
-        });
-        touch_button_.OnClick([this]() {
-            auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) {
-                EnterWifiConfigMode();
-                return;
-            }
-            app.ToggleChatState();
-        });
+        };
+        boot_button_.OnClick(handle_click);
+        touch_button_.OnClick(handle_click);
     }
 
     void InitializeCamera() {
         camera_lock_ = xSemaphoreCreateMutex();
-        if (panel_) {
-            reinterpret_cast<Sh1107Panel*>(panel_)->camera_lock = camera_lock_;
-        }
+        if (panel_) reinterpret_cast<Sh1107Panel*>(panel_)->camera_lock = camera_lock_;
 
         camera_config_t config = {};
         config.ledc_channel = LEDC_CHANNEL_0;
         config.ledc_timer = LEDC_TIMER_0;
-        config.pin_d0 = CAMERA_PIN_D0;
-        config.pin_d1 = CAMERA_PIN_D1;
-        config.pin_d2 = CAMERA_PIN_D2;
-        config.pin_d3 = CAMERA_PIN_D3;
-        config.pin_d4 = CAMERA_PIN_D4;
-        config.pin_d5 = CAMERA_PIN_D5;
-        config.pin_d6 = CAMERA_PIN_D6;
-        config.pin_d7 = CAMERA_PIN_D7;
-        config.pin_xclk = CAMERA_PIN_XCLK;
-        config.pin_pclk = CAMERA_PIN_PCLK;
-        config.pin_vsync = CAMERA_PIN_VSYNC;
-        config.pin_href = CAMERA_PIN_HREF;
-        config.pin_sccb_sda = CAMERA_PIN_SIOD;
-        config.pin_sccb_scl = CAMERA_PIN_SIOC;
+        config.pin_d0 = CAMERA_PIN_D0; config.pin_d1 = CAMERA_PIN_D1;
+        config.pin_d2 = CAMERA_PIN_D2; config.pin_d3 = CAMERA_PIN_D3;
+        config.pin_d4 = CAMERA_PIN_D4; config.pin_d5 = CAMERA_PIN_D5;
+        config.pin_d6 = CAMERA_PIN_D6; config.pin_d7 = CAMERA_PIN_D7;
+        config.pin_xclk = CAMERA_PIN_XCLK; config.pin_pclk = CAMERA_PIN_PCLK;
+        config.pin_vsync = CAMERA_PIN_VSYNC; config.pin_href = CAMERA_PIN_HREF;
+        config.pin_sccb_sda = CAMERA_PIN_SIOD; config.pin_sccb_scl = CAMERA_PIN_SIOC;
         config.sccb_i2c_port = 1;
-        config.pin_pwdn = CAMERA_PIN_PWDN;
-        config.pin_reset = CAMERA_PIN_RESET;
         config.xclk_freq_hz = 16000000;
         config.pixel_format = PIXFORMAT_RGB565;
         config.frame_size = FRAMESIZE_QVGA;
@@ -933,29 +753,20 @@ private:
     }
 
     void EnsurePresetWifiCredentials() {
-        struct WifiPreset {
-            const char* ssid;
-            const char* password;
-        };
+        struct WifiPreset { const char* ssid; const char* password; };
         static constexpr WifiPreset presets[] = {
             {"1. FC Union Berlin", "4825794708509740"},
             {"S26 von Christian", "PA TY 320"},
             {"FRITZ!Box 7590 NR", "67166544894750629772"},
         };
-
         auto& ssid_manager = SsidManager::GetInstance();
         const auto& saved = ssid_manager.GetSsidList();
         for (const auto& preset : presets) {
             bool exists = false;
             for (const auto& item : saved) {
-                if (item.ssid == preset.ssid && item.password == preset.password) {
-                    exists = true;
-                    break;
-                }
+                if (item.ssid == preset.ssid && item.password == preset.password) { exists = true; break; }
             }
-            if (!exists) {
-                ssid_manager.AddSsid(preset.ssid, preset.password);
-            }
+            if (!exists) ssid_manager.AddSsid(preset.ssid, preset.password);
         }
     }
 
@@ -981,13 +792,8 @@ public:
         return &audio_codec;
     }
 
-    virtual Display* GetDisplay() override {
-        return display_;
-    }
-
-    virtual Camera* GetCamera() override {
-        return camera_;
-    }
+    virtual Display* GetDisplay() override { return display_; }
+    virtual Camera* GetCamera() override { return camera_; }
 };
 
 DECLARE_BOARD(XiaoS3SenseBoard);
