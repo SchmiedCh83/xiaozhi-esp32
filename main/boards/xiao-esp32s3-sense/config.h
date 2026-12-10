@@ -46,7 +46,7 @@
 #define CAMERA_PIN_PCLK          GPIO_NUM_13
 
 // Blickverfolgung per Kamera (1 = spiegeln/invertieren, 0 = normal)
-#define CAMERA_TRACK_INVERT_X    1
+#define CAMERA_TRACK_INVERT_X    0
 #define CAMERA_TRACK_INVERT_Y    0
 
 #endif // _BOARD_CONFIG_H_
