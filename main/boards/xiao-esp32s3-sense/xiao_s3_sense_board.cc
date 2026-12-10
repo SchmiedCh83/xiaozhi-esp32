@@ -449,17 +449,20 @@ static void FaceRenderTask(void* arg) {
 
         FunnyFace funny = FunnyFace::None;
         if (mood == FaceMood::Idle) {
-            if (gx != 0.0f || gy != 0.0f || state != kDeviceStateIdle || tracking_now) {
+            // Nach 60 Sekunden (1 Min) Inaktivitaet fuer 25 Sekunden Mini-Pong spielen
+            static int64_t idle_start_ms = 0;
+            if (state != kDeviceStateIdle) {
+                // Nur bei aktiver Interaktion / Sprechen Timer zuruecksetzen (Kamerabewegung stoppt Mini-Pong nicht)
                 idle_start_ms = now_ms;
             }
             if (idle_start_ms == 0) {
                 idle_start_ms = now_ms;
             }
             int64_t idle_duration = now_ms - idle_start_ms;
-            // Nach 60 Sekunden (60000ms) Inaktivität für 25 Sekunden Mini-Pong (bis 85000ms)
             if (idle_duration >= 60000LL && idle_duration < 85000LL) {
                 funny = FunnyFace::MiniPong;
             } else if (idle_duration >= 85000LL) {
+                // Nach dem Spiel Timer zuruecksetzen, damit es spaeter wieder nach 1 Min losgeht
                 idle_start_ms = now_ms;
             }
         } else {
