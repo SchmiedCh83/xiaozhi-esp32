@@ -63,15 +63,10 @@ static esp_err_t sh1107_clear_all(Sh1107Panel* p) {
     return ESP_OK;
 }
 
-static esp_err_t sh1107_reset(esp_lcd_panel_t* panel) {
-    return ESP_OK;
-}
-
+static esp_err_t sh1107_reset(esp_lcd_panel_t* panel) { return ESP_OK; }
 static esp_err_t sh1107_del(esp_lcd_panel_t* panel) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    if (p->io_mutex) {
-        vSemaphoreDelete(p->io_mutex);
-    }
+    if (p->io_mutex) vSemaphoreDelete(p->io_mutex);
     delete p;
     return ESP_OK;
 }
@@ -80,20 +75,20 @@ static esp_err_t sh1107_init(esp_lcd_panel_t* panel) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
     esp_lcd_panel_io_handle_t io = p->io;
 
-    sh1107_tx_cmd(io, 0xAE);        // Display OFF
-    sh1107_tx_cmd2(io, 0xDC, 0x00); // Display Start Line = 0
-    sh1107_tx_cmd2(io, 0x81, 0x7F); // Contrast
-    sh1107_tx_cmd(io, 0x20);        // Page Addressing Mode (SH1107!)
+    sh1107_tx_cmd(io, 0xAE);
+    sh1107_tx_cmd2(io, 0xDC, 0x00);
+    sh1107_tx_cmd2(io, 0x81, 0x7F);
+    sh1107_tx_cmd(io, 0x20);
     sh1107_tx_cmd(io, p->mirror_x_cmd);
     sh1107_tx_cmd(io, p->mirror_y_cmd);
-    sh1107_tx_cmd2(io, 0xA8, 0x7F); // Multiplex Ratio = 128 (128x128)
-    sh1107_tx_cmd2(io, 0xD3, 0x00); // Display Offset = 0
-    sh1107_tx_cmd2(io, 0xD5, 0x51); // Clock Divide
-    sh1107_tx_cmd2(io, 0xD9, 0x22); // Pre-charge
-    sh1107_tx_cmd2(io, 0xDB, 0x35); // VCOMH
-    sh1107_tx_cmd2(io, 0xAD, 0x8A); // DC-DC Enable
-    sh1107_tx_cmd(io, 0xA4);        // Resume to RAM
-    sh1107_tx_cmd(io, 0xA6);        // Normal Display
+    sh1107_tx_cmd2(io, 0xA8, 0x7F);
+    sh1107_tx_cmd2(io, 0xD3, 0x00);
+    sh1107_tx_cmd2(io, 0xD5, 0x51);
+    sh1107_tx_cmd2(io, 0xD9, 0x22);
+    sh1107_tx_cmd2(io, 0xDB, 0x35);
+    sh1107_tx_cmd2(io, 0xAD, 0x8A);
+    sh1107_tx_cmd(io, 0xA4);
+    sh1107_tx_cmd(io, 0xA6);
 
     return sh1107_clear_all(p);
 }
@@ -107,9 +102,7 @@ static esp_err_t sh1107_draw_bitmap(esp_lcd_panel_t* panel, int x_start, int y_s
     if (p->face_mode.load()) {
         uint8_t col_cmds[2] = {0x00, 0x10};
         esp_err_t err = esp_lcd_panel_io_tx_param(p->io, 0xB0, col_cmds, 2);
-        if (err == ESP_OK) {
-            err = esp_lcd_panel_io_tx_color(p->io, -1, &p->top_left_byte, 1);
-        }
+        if (err == ESP_OK) err = esp_lcd_panel_io_tx_color(p->io, -1, &p->top_left_byte, 1);
         if (p->io_mutex) xSemaphoreGive(p->io_mutex);
         return err;
     }
@@ -152,8 +145,7 @@ static esp_err_t sh1107_mirror(esp_lcd_panel_t* panel, bool mirror_x, bool mirro
 static esp_err_t sh1107_swap_xy(esp_lcd_panel_t* panel, bool swap_axes) { return ESP_OK; }
 static esp_err_t sh1107_set_gap(esp_lcd_panel_t* panel, int x_gap, int y_gap) {
     auto* p = reinterpret_cast<Sh1107Panel*>(panel);
-    p->x_gap = x_gap;
-    p->y_gap = y_gap;
+    p->x_gap = x_gap; p->y_gap = y_gap;
     return ESP_OK;
 }
 static esp_err_t sh1107_invert_color(esp_lcd_panel_t* panel, bool invert) {
@@ -427,6 +419,7 @@ static void FaceRenderTask(void* arg) {
     int64_t last_blink_ms = 0;
     int64_t last_gaze_ms = 0;
     int gaze_step = 0;
+    static int64_t idle_start_ms = 0;
 
     static const float gaze_points[][2] = {
         { 0.0f,  0.0f}, {-0.45f, -0.10f}, { 0.0f,  0.0f}, { 0.45f, -0.10f}, { 0.0f,  0.20f},
@@ -498,7 +491,6 @@ static void FaceRenderTask(void* arg) {
 
         FunnyFace funny = FunnyFace::None;
         if (mood == FaceMood::Idle) {
-            static int64_t idle_start_ms = 0;
             if (state != kDeviceStateIdle) idle_start_ms = now_ms;
             if (idle_start_ms == 0) idle_start_ms = now_ms;
             int64_t idle_duration = now_ms - idle_start_ms;
@@ -555,7 +547,8 @@ static void CameraTrackTask(void* arg) {
     sensor_t* sensor = esp_camera_sensor_get();
     if (!sensor) { vTaskDelete(nullptr); return; }
 
-    int warmup_frames = 0, hist_idx = 0, miss_count = 0;
+    int warmup_frames = 0, hist_idx = 0;
+    [[maybe_unused]] int miss_count = 0;
     int64_t last_motion_ms = 0;
     float smooth_gx = 0.0f, smooth_gy = 0.0f, last_cx = 0.5f, last_cy = 0.5f;
 
@@ -586,7 +579,14 @@ static void CameraTrackTask(void* arg) {
             if (p->camera_lock) xSemaphoreGive(p->camera_lock);
         }
 
-        if (!sampled) { vTaskDelay(pdMS_TO_TICKS(40)); continue; }
+        if (!sampled) {
+            if (++miss_count == 30) {
+                ESP_LOGW(TAG, "Kamera liefert aktuell keine RGB565-Frames fuer Tracking");
+            }
+            vTaskDelay(pdMS_TO_TICKS(40));
+            continue;
+        }
+        miss_count = 0;
 
         if (warmup_frames < HIST_LEN) {
             std::memcpy(hist[warmup_frames], curr, N);
