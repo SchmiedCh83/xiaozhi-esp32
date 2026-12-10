@@ -282,18 +282,57 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
 
     if (mood == FaceMood::Idle && funny != FunnyFace::None) {
         if (funny == FunnyFace::MiniPong) {
-            float t = static_cast<float>(now_ms % 3200LL) / 3200.0f;
-            int ballX = static_cast<int>(20.0f + t * 88.0f);
-            int ballY = static_cast<int>(30.0f + std::fabsf(std::sinf(t * 3.14159f * 3.0f)) * 68.0f);
-            int paddleLY = std::clamp(ballY - 10, 10, 96);
-            int paddleRY = std::clamp(ballY - 8, 10, 96);
+            static float p_ballX = 64.0f;
+            static float p_ballY = 64.0f;
+            static float p_vx = 2.0f;
+            static float p_vy = 1.4f;
+            static float p_paddleLY = 50.0f;
+            static float p_paddleRY = 50.0f;
+
+            p_ballX += p_vx;
+            p_ballY += p_vy;
+
+            if (p_ballY <= 12.0f) { p_ballY = 12.0f; p_vy = -p_vy; }
+            if (p_ballY >= 116.0f) { p_ballY = 116.0f; p_vy = -p_vy; }
+
+            // Linker Schläger (x = 8)
+            if (p_ballX <= 14.0f && p_ballX >= 8.0f) {
+                if (p_ballY >= p_paddleLY - 12 && p_ballY <= p_paddleLY + 12) {
+                    p_ballX = 14.0f;
+                    p_vx = -p_vx;
+                }
+            }
+            // Rechter Schläger (x = 116)
+            if (p_ballX >= 114.0f && p_ballX <= 120.0f) {
+                if (p_ballY >= p_paddleRY - 12 && p_ballY <= p_paddleRY + 12) {
+                    p_ballX = 114.0f;
+                    p_vx = -p_vx;
+                }
+            }
+
+            // Punkt erzielt / Reset zur Mitte
+            if (p_ballX < 4.0f || p_ballX > 124.0f) {
+                p_ballX = 64.0f;
+                p_ballY = 64.0f;
+                p_vx = (p_vx > 0) ? -2.0f : 2.0f;
+            }
+
+            p_paddleLY += (p_ballY - p_paddleLY) * 0.18f;
+            p_paddleRY += (p_ballY - p_paddleRY) * 0.12f;
+            p_paddleLY = std::clamp(p_paddleLY, 16.0f, 108.0f);
+            p_paddleRY = std::clamp(p_paddleRY, 16.0f, 108.0f);
+
+            // Netz in der Mitte gestrichelt
             for (int y = 10; y < 118; y += 8) {
                 fbSetPixel(fb, 64, y, true);
                 fbSetPixel(fb, 64, y + 1, true);
             }
-            fbFillRoundRect(fb, 8, paddleLY, 4, 22, 2, true);
-            fbFillRoundRect(fb, 116, paddleRY, 4, 22, 2, true);
-            fbFillCircle(fb, ballX, ballY, 3, true);
+            // Linke und rechte Paddle
+            fbFillRoundRect(fb, 8, static_cast<int>(p_paddleLY) - 11, 4, 22, 2, true);
+            fbFillRoundRect(fb, 116, static_cast<int>(p_paddleRY) - 11, 4, 22, 2, true);
+            // Ball
+            fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
+            // Score-Anzeige
             fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
             fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
         }
@@ -449,20 +488,20 @@ static void FaceRenderTask(void* arg) {
 
         FunnyFace funny = FunnyFace::None;
         if (mood == FaceMood::Idle) {
-            // Nach 60 Sekunden (1 Min) Inaktivitaet fuer 25 Sekunden Mini-Pong spielen
+            // Nach 15 Minuten Inaktivitaet fuer 25 Sekunden Mini-Pong spielen
             static int64_t idle_start_ms = 0;
             if (state != kDeviceStateIdle) {
-                // Nur bei aktiver Interaktion / Sprechen Timer zuruecksetzen (Kamerabewegung stoppt Mini-Pong nicht)
+                // Nur bei aktiver Interaktion / Sprechen Timer zuruecksetzen
                 idle_start_ms = now_ms;
             }
             if (idle_start_ms == 0) {
                 idle_start_ms = now_ms;
             }
             int64_t idle_duration = now_ms - idle_start_ms;
-            if (idle_duration >= 60000LL && idle_duration < 85000LL) {
+            if (idle_duration >= 900000LL && idle_duration < 925000LL) {
                 funny = FunnyFace::MiniPong;
-            } else if (idle_duration >= 85000LL) {
-                // Nach dem Spiel Timer zuruecksetzen, damit es spaeter wieder nach 1 Min losgeht
+            } else if (idle_duration >= 925000LL) {
+                // Nach dem Spiel Timer zuruecksetzen
                 idle_start_ms = now_ms;
             }
         } else {
