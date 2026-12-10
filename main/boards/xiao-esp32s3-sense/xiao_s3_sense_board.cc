@@ -263,7 +263,7 @@ static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1,
     }
 }
 
-static void fbDrawBattery(uint8_t* fb, int level) {
+static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
     for (int x = 102; x <= 121; x++) {
         fbSetPixel(fb, x, 4, true);
         fbSetPixel(fb, x, 13, true);
@@ -276,8 +276,11 @@ static void fbDrawBattery(uint8_t* fb, int level) {
         fbSetPixel(fb, 122, y, true);
         fbSetPixel(fb, 123, y, true);
     }
+    int anim_level = static_cast<int>((now_ms / 450LL) % 5LL);
+    int active_level = (anim_level == 0) ? 4 : anim_level;
+
     for (int b = 0; b < 4; b++) {
-        if (b < level) {
+        if (b < active_level) {
             int bx = 104 + b * 4;
             for (int by = 6; by <= 11; by++) {
                 for (int subx = 0; subx < 3; subx++) {
@@ -360,6 +363,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             // Score-Anzeige
             fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
             fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
+            fbDrawBattery(fb, 4, now_ms);
         } else if (funny == FunnyFace::WinkTongue) {
             fbDrawQuadCurve(fb, 20, 21, 38, 13, 54, 21, 1, true);
             fbDrawQuadCurve(fb, 75, 25, 90, 22, 106, 27, 1, true);
@@ -396,7 +400,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillRoundRect(fb, 66, 86, 16, 16, 8, true);
             fbFillRoundRect(fb, 70, 90, 8, 8, 4, false);
         }
-        fbDrawBattery(fb, 4);
+        fbDrawBattery(fb, 4, now_ms);
         return;
     }
 
@@ -457,8 +461,8 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         fbDrawQuadCurve(fb, 48 + mouthX, 98 + vShift + mouthY, 64 + mouthX, 88 + vShift + mouthY, 80 + mouthX, 98 + vShift + mouthY, 1, true);
     }
 
-    // Akku-Anzeige (4 Balken voll = 4) im oberen rechten Eck
-    fbDrawBattery(fb, 4);
+    // Akku-Anzeige mit Lade-Animation im oberen rechten Eck
+    fbDrawBattery(fb, 4, now_ms);
 }
 
 static void FaceRenderTask(void* arg) {
