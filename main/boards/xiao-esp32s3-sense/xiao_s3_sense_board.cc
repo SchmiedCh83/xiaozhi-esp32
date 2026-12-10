@@ -41,6 +41,7 @@ struct Sh1107Panel {
     std::atomic<int> track_gx_milli{0};
     std::atomic<int> track_gy_milli{0};
     std::atomic<bool> track_active{false};
+    std::atomic<int64_t> last_audio_output_ms{0};
 };
 
 static esp_err_t sh1107_tx_cmd(esp_lcd_panel_io_handle_t io, uint8_t cmd) {
@@ -465,11 +466,24 @@ static void FaceRenderTask(void* arg) {
 
         static bool was_listening = false;
         FaceMood mood = FaceMood::Idle;
-        if (state == kDeviceStateListening) { mood = FaceMood::Listen; was_listening = true; }
-        else if (state == kDeviceStateSpeaking) { mood = FaceMood::Speak; was_listening = false; }
-        else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) { mood = FaceMood::Think; }
-        else if (state == kDeviceStateFatalError) { mood = FaceMood::Error; }
-        else if (was_listening && state == kDeviceStateIdle) { mood = FaceMood::Think; }
+        int64_t last_audio = p->last_audio_output_ms.load();
+        bool audio_actually_playing = (now_ms - last_audio) < 300;
+
+        if (state == kDeviceStateListening) {
+            mood = FaceMood::Listen;
+            was_listening = true;
+        } else if (state == kDeviceStateSpeaking && audio_actually_playing) {
+            mood = FaceMood::Speak;
+            was_listening = false;
+        } else if (state == kDeviceStateSpeaking && !audio_actually_playing) {
+            mood = FaceMood::Think;
+        } else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) {
+            mood = FaceMood::Think;
+        } else if (state == kDeviceStateFatalError) {
+            mood = FaceMood::Error;
+        } else if (was_listening && state == kDeviceStateIdle) {
+            mood = FaceMood::Think;
+        }
 
         bool tracking_now = p->track_active.load();
         if (tracking_now) {
@@ -674,6 +688,26 @@ public:
     }
 };
 
+class TrackableAudioCodec : public NoAudioCodecSimplexPdm {
+private:
+    std::atomic<int64_t>& last_audio_ms_;
+
+public:
+    TrackableAudioCodec(int input_sample_rate, int output_sample_rate,
+                        gpio_num_t bclk, gpio_num_t lrck, gpio_num_t dout,
+                        gpio_num_t mic_sck, gpio_num_t mic_din,
+                        std::atomic<int64_t>& last_audio_ms)
+        : NoAudioCodecSimplexPdm(input_sample_rate, output_sample_rate, bclk, lrck, dout, mic_sck, mic_din),
+          last_audio_ms_(last_audio_ms) {}
+
+    void OutputData(const int16_t* data, size_t samples) override {
+        NoAudioCodecSimplexPdm::OutputData(data, samples);
+        if (samples > 0) {
+            last_audio_ms_.store(esp_timer_get_time() / 1000LL);
+        }
+    }
+};
+
 class XiaoS3SenseBoard : public WifiBoard {
 private:
     i2c_master_bus_handle_t display_i2c_bus_ = nullptr;
@@ -784,10 +818,11 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-        static NoAudioCodecSimplexPdm audio_codec(
+        static TrackableAudioCodec audio_codec(
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT,
-            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_DIN
+            AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_DIN,
+            reinterpret_cast<Sh1107Panel*>(panel_)->last_audio_output_ms
         );
         return &audio_codec;
     }
