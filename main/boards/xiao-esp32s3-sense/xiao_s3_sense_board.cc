@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #define TAG "XiaoS3SenseBoard"
 
@@ -391,8 +392,8 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
     if (mood == FaceMood::Idle) {
         fbDrawQuadCurve(fb, 46 + mouthX, 88 + vShift + mouthY, 64 + mouthX, 98 + vShift + mouthY, 82 + mouthX, 88 + vShift + mouthY, 1, true);
     } else if (mood == FaceMood::Listen) {
-        fbFillRoundRect(fb, 56 + mouthX, 89 + vShift + mouthY, 16, 10, 5, true);
-        fbFillRoundRect(fb, 59 + mouthX, 92 + vShift + mouthY, 10, 4, 2, false);
+        fbFillRoundRect(fb, 57 + mouthX, 90 + vShift + mouthY, 14, 8, 4);
+        fbStroke();
     } else if (mood == FaceMood::Think) {
         fbDrawThickLine(fb, 50 + mouthX, 95 + vShift + mouthY, 78 + mouthX, 92 + vShift + mouthY, 1, true);
     } else if (mood == FaceMood::Speak) {
@@ -700,9 +701,9 @@ public:
         : NoAudioCodecSimplexPdm(input_sample_rate, output_sample_rate, bclk, lrck, dout, mic_sck, mic_din),
           last_audio_ms_(last_audio_ms) {}
 
-    void OutputData(const int16_t* data, size_t samples) override {
-        NoAudioCodecSimplexPdm::OutputData(data, samples);
-        if (samples > 0) {
+    void OutputData(std::vector<int16_t>& data) override {
+        NoAudioCodecSimplexPdm::OutputData(data);
+        if (!data.empty()) {
             last_audio_ms_.store(esp_timer_get_time() / 1000LL);
         }
     }
