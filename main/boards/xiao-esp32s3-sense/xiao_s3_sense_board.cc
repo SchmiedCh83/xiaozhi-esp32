@@ -256,6 +256,7 @@ static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
 
 static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms) {
     std::memset(fb, 0, 128 * 16);
+    int vShift = 16; // Gesicht 16 Pixel nach unten verschoben
 
     auto drawEyeCustom = [&](int cx, int cy, bool halfOpen, int eyePx, int eyePy) {
         if (blinking) {
@@ -272,40 +273,40 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
 
     if (mood == FaceMood::Idle && funny != FunnyFace::None) {
         if (funny == FunnyFace::WinkTongue) {
-            fbDrawQuadCurve(fb, 20, 21, 38, 13, 54, 21, 1, true);
-            fbDrawQuadCurve(fb, 75, 25, 90, 22, 106, 27, 1, true);
-            drawEyeCustom(38, 50, false, -2, -1);
-            fbDrawThickLine(fb, 76, 40, 102, 50, 2, true);
-            fbDrawThickLine(fb, 102, 50, 76, 60, 2, true);
-            fbDrawQuadCurve(fb, 42, 85, 64, 100, 86, 85, 2, true);
-            fbFillRoundRect(fb, 66, 92, 16, 17, 7, true);
-            fbDrawThickLine(fb, 74, 94, 74, 104, 0, false);
+            fbDrawQuadCurve(fb, 20, 21 + vShift, 38, 13 + vShift, 54, 21 + vShift, 1, true);
+            fbDrawQuadCurve(fb, 75, 25 + vShift, 90, 22 + vShift, 106, 27 + vShift, 1, true);
+            drawEyeCustom(38, 50 + vShift, false, -2, -1);
+            fbDrawThickLine(fb, 76, 40 + vShift, 102, 50 + vShift, 2, true);
+            fbDrawThickLine(fb, 102, 50 + vShift, 76, 60 + vShift, 2, true);
+            fbDrawQuadCurve(fb, 42, 85 + vShift, 64, 100 + vShift, 86, 85 + vShift, 2, true);
+            fbFillRoundRect(fb, 66, 92 + vShift, 16, 17, 7, true);
+            fbDrawThickLine(fb, 74, 94 + vShift, 74, 104 + vShift, 0, false);
         } else if (funny == FunnyFace::CrossEyed) {
-            fbDrawQuadCurve(fb, 20, 18, 38, 12, 54, 20, 1, true);
-            fbDrawThickLine(fb, 74, 29, 106, 23, 1, true);
-            drawEyeCustom(38, 50, false, 9, -3);
-            drawEyeCustom(90, 50, false, -8, 3);
-            fbDrawQuadCurve(fb, 42, 92, 53, 83, 64, 92, 1, true);
-            fbDrawQuadCurve(fb, 64, 92, 75, 101, 86, 92, 1, true);
+            fbDrawQuadCurve(fb, 20, 18 + vShift, 38, 12 + vShift, 54, 20 + vShift, 1, true);
+            fbDrawThickLine(fb, 74, 29 + vShift, 106, 23 + vShift, 1, true);
+            drawEyeCustom(38, 50 + vShift, false, 9, -3);
+            drawEyeCustom(90, 50 + vShift, false, -9, 3);
+            fbDrawQuadCurve(fb, 42, 92 + vShift, 53, 83 + vShift, 64, 92 + vShift, 1, true);
+            fbDrawQuadCurve(fb, 64, 92 + vShift, 75, 101 + vShift, 86, 92 + vShift, 1, true);
         } else if (funny == FunnyFace::HappyLaugh) {
-            fbDrawQuadCurve(fb, 20, 22, 38, 14, 54, 22, 1, true);
-            fbDrawQuadCurve(fb, 74, 22, 90, 14, 108, 22, 1, true);
-            fbDrawQuadCurve(fb, 22, 56, 38, 34, 54, 56, 2, true);
-            fbDrawQuadCurve(fb, 74, 56, 90, 34, 106, 56, 2, true);
-            fbFillRoundRect(fb, 42, 83, 44, 23, 10, true);
-            fbFillRoundRect(fb, 40, 78, 48, 10, 0, false);
-            fbDrawThickLine(fb, 43, 88, 85, 88, 1, true);
+            fbDrawQuadCurve(fb, 20, 22 + vShift, 38, 14 + vShift, 54, 22 + vShift, 1, true);
+            fbDrawQuadCurve(fb, 74, 22 + vShift, 90, 14 + vShift, 108, 22 + vShift, 1, true);
+            fbDrawQuadCurve(fb, 22, 56 + vShift, 38, 34 + vShift, 54, 56 + vShift, 2, true);
+            fbDrawQuadCurve(fb, 74, 56 + vShift, 90, 34 + vShift, 106, 56 + vShift, 2, true);
+            fbFillRoundRect(fb, 42, 83 + vShift, 44, 23, 10, true);
+            fbFillRoundRect(fb, 40, 78 + vShift, 48, 10, 0, false);
+            fbDrawThickLine(fb, 43, 88 + vShift, 85, 88 + vShift, 1, true);
         } else if (funny == FunnyFace::GoofySurprise) {
-            fbDrawQuadCurve(fb, 20, 15, 38, 8, 54, 16, 1, true);
-            fbDrawThickLine(fb, 75, 29, 106, 27, 1, true);
-            fbFillRoundRect(fb, 20, 32, 36, 36, 11, true);
-            fbFillCircle(fb, 40, 48, 7, false);
-            fbFillCircle(fb, 38, 46, 2, true);
-            fbFillRoundRect(fb, 79, 44, 22, 16, 6, true);
-            fbFillCircle(fb, 89, 52, 4, false);
-            fbFillCircle(fb, 88, 51, 1, true);
-            fbFillRoundRect(fb, 66, 86, 16, 16, 8, true);
-            fbFillRoundRect(fb, 70, 90, 8, 8, 4, false);
+            fbDrawQuadCurve(fb, 20, 15 + vShift, 38, 8 + vShift, 54, 16 + vShift, 1, true);
+            fbDrawThickLine(fb, 75, 29 + vShift, 106, 27 + vShift, 1, true);
+            fbFillRoundRect(fb, 38 - 18, 50 + vShift - 18, 36, 36, 11, true);
+            fbFillCircle(fb, 40, 48 + vShift, 7, false);
+            fbFillCircle(fb, 38, 46 + vShift, 2, true);
+            fbFillRoundRect(fb, 90 - 11, 52 + vShift - 8, 22, 16, 6, true);
+            fbFillCircle(fb, 89, 52 + vShift, 4, false);
+            fbFillCircle(fb, 88, 51 + vShift, 1, true);
+            fbFillRoundRect(fb, 66, 86 + vShift, 16, 16, 8, true);
+            fbFillRoundRect(fb, 70, 90 + vShift, 8, 8, 4, false);
         } else {
             static float p_ballX = 64.0f;
             static float p_ballY = 64.0f;
@@ -346,8 +347,8 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
             fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
             fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
-            fbDrawBattery(fb, 4, now_ms);
         }
+        fbDrawBattery(fb, 4, now_ms);
         return;
     }
 
@@ -358,7 +359,6 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
     int headX = static_cast<int>(std::lroundf(cgx * 5.0f));
     int headY = static_cast<int>(std::lroundf(cgy * 3.0f));
     int browLift = static_cast<int>(std::lroundf(cgy * 3.0f));
-    int vShift = 16; // Gesicht 16 Pixel nach unten verschoben
 
     if (mood == FaceMood::Idle) {
         fbDrawQuadCurve(fb, 21 + headX, 24 + vShift + headY + browLift, 38 + headX, 19 + vShift + headY + browLift, 54 + headX, 24 + vShift + headY + browLift, 1, true);
@@ -632,11 +632,11 @@ static void CameraTrackTask(void* arg) {
 
         if (motion_cells >= 2 && sum_mw >= 14) {
             last_cx = last_cx * 0.25f + (static_cast<float>(sum_mx) / (sum_mw * (GW - 1.0f))) * 0.75f;
-            last_cy = last_cy * 0.25f + (static_cast<float>(sum_my) / (sum_mw * (GH - 1.0f))) * 0.75f;
+            last_cy = last_cy * 0.25f + (static_cast<float>(sum_my) / (sum_mw * (GW - 1.0f))) * 0.75f;
             last_motion_ms = now_ms;
         } else if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500 && fg_cells >= 3 && sum_fw >= 35) {
             last_cx = last_cx * 0.65f + (static_cast<float>(sum_fx) / (sum_fw * (GW - 1.0f))) * 0.35f;
-            last_cy = last_cy * 0.65f + (static_cast<float>(sum_fy) / (sum_fw * (GH - 1.0f))) * 0.35f;
+            last_cy = last_cy * 0.65f + (static_cast<float>(sum_fy) / (sum_fw * (GW - 1.0f))) * 0.35f;
         }
 
         if (last_motion_ms > 0 && (now_ms - last_motion_ms) < 5500) {
