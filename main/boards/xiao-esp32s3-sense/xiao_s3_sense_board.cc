@@ -263,6 +263,31 @@ static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1,
     }
 }
 
+static void fbDrawBattery(uint8_t* fb, int level) {
+    for (int x = 102; x <= 121; x++) {
+        fbSetPixel(fb, x, 4, true);
+        fbSetPixel(fb, x, 13, true);
+    }
+    for (int y = 5; y <= 12; y++) {
+        fbSetPixel(fb, 102, y, true);
+        fbSetPixel(fb, 121, y, true);
+    }
+    for (int y = 7; y <= 10; y++) {
+        fbSetPixel(fb, 122, y, true);
+        fbSetPixel(fb, 123, y, true);
+    }
+    for (int b = 0; b < 4; b++) {
+        if (b < level) {
+            int bx = 104 + b * 4;
+            for (int by = 6; by <= 11; by++) {
+                for (int subx = 0; subx < 3; subx++) {
+                    fbSetPixel(fb, bx + subx, by, true);
+                }
+            }
+        }
+    }
+}
+
 static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms) {
     std::memset(fb, 0, 128 * 16);
 
@@ -371,6 +396,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillRoundRect(fb, 66, 86, 16, 16, 8, true);
             fbFillRoundRect(fb, 70, 90, 8, 8, 4, false);
         }
+        fbDrawBattery(fb, 4);
         return;
     }
 
@@ -425,6 +451,9 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
     } else {
         fbDrawQuadCurve(fb, 48 + mouthX, 98 + mouthY, 64 + mouthX, 88 + mouthY, 80 + mouthX, 98 + mouthY, 1, true);
     }
+
+    // Akku-Anzeige (4 Balken voll = 4) im oberen rechten Eck
+    fbDrawBattery(fb, 4);
 }
 
 static void FaceRenderTask(void* arg) {
@@ -490,11 +519,21 @@ static void FaceRenderTask(void* arg) {
             force_full = true;
         }
 
+        static bool was_listening = false;
         FaceMood mood = FaceMood::Idle;
-        if (state == kDeviceStateListening) mood = FaceMood::Listen;
-        else if (state == kDeviceStateSpeaking) mood = FaceMood::Speak;
-        else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) mood = FaceMood::Think;
-        else if (state == kDeviceStateFatalError) mood = FaceMood::Error;
+        if (state == kDeviceStateListening) {
+            mood = FaceMood::Listen;
+            was_listening = true;
+        } else if (state == kDeviceStateSpeaking) {
+            mood = FaceMood::Speak;
+            was_listening = false;
+        } else if (state == kDeviceStateConnecting || state == kDeviceStateStarting) {
+            mood = FaceMood::Think;
+        } else if (state == kDeviceStateFatalError) {
+            mood = FaceMood::Error;
+        } else if (was_listening && state == kDeviceStateIdle) {
+            mood = FaceMood::Think;
+        }
 
         bool tracking_now = p->track_active.load();
         if (tracking_now) {
