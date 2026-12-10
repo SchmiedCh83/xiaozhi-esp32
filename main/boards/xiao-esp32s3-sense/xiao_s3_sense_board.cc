@@ -408,48 +408,53 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
     int headY = static_cast<int>(std::lroundf(cgy * 3.0f));
     int browLift = static_cast<int>(std::lroundf(cgy * 3.0f));
 
+    int vShift = 8; // Gesicht 8 Pixel nach unten verschoben
+
+    // 1. Augenbrauen (folgen mit leichter Kopf-Parallaxe)
     if (mood == FaceMood::Idle) {
-        fbDrawQuadCurve(fb, 21 + headX, 24 + headY + browLift, 38 + headX, 19 + headY + browLift, 54 + headX, 24 + headY + browLift, 1, true);
-        fbDrawQuadCurve(fb, 74 + headX, 24 + headY + browLift, 90 + headX, 19 + headY + browLift, 107 + headX, 24 + headY + browLift, 1, true);
+        fbDrawQuadCurve(fb, 21 + headX, 24 + vShift + headY + browLift, 38 + headX, 19 + vShift + headY + browLift, 54 + headX, 24 + vShift + headY + browLift, 1, true);
+        fbDrawQuadCurve(fb, 74 + headX, 24 + vShift + headY + browLift, 90 + headX, 19 + vShift + headY + browLift, 107 + headX, 24 + vShift + headY + browLift, 1, true);
     } else if (mood == FaceMood::Listen) {
-        fbDrawQuadCurve(fb, 20 + headX, 19 + headY + browLift, 38 + headX, 13 + headY + browLift, 55 + headX, 19 + headY + browLift, 1, true);
-        fbDrawQuadCurve(fb, 73 + headX, 19 + headY + browLift, 90 + headX, 13 + headY + browLift, 108 + headX, 19 + headY + browLift, 1, true);
+        fbDrawQuadCurve(fb, 20 + headX, 19 + vShift + headY + browLift, 38 + headX, 13 + vShift + headY + browLift, 55 + headX, 19 + vShift + headY + browLift, 1, true);
+        fbDrawQuadCurve(fb, 73 + headX, 19 + vShift + headY + browLift, 90 + headX, 13 + vShift + headY + browLift, 108 + headX, 19 + vShift + headY + browLift, 1, true);
     } else if (mood == FaceMood::Think) {
-        fbDrawThickLine(fb, 21 + headX, 27 + headY, 54 + headX, 30 + headY, 1, true);
-        fbDrawQuadCurve(fb, 74 + headX, 21 + headY + browLift, 90 + headX, 15 + headY + browLift, 107 + headX, 19 + headY + browLift, 1, true);
+        fbDrawThickLine(fb, 21 + headX, 27 + vShift + headY, 54 + headX, 30 + vShift + headY, 1, true);
+        fbDrawQuadCurve(fb, 74 + headX, 21 + vShift + headY + browLift, 90 + headX, 15 + vShift + headY + browLift, 107 + headX, 19 + vShift + headY + browLift, 1, true);
     } else if (mood == FaceMood::Speak) {
         float bounceWave = std::sinf(now_ms * 0.014f) * 0.5f + 0.5f;
         int talkBounce = static_cast<int>(std::lroundf(bounceWave * 2.5f));
-        fbDrawQuadCurve(fb, 21 + headX, 22 + headY + browLift - talkBounce, 38 + headX, 17 + headY + browLift - talkBounce, 54 + headX, 22 + headY + browLift - talkBounce, 1, true);
-        fbDrawQuadCurve(fb, 74 + headX, 22 + headY + browLift - talkBounce, 90 + headX, 17 + headY + browLift - talkBounce, 107 + headX, 22 + headY + browLift - talkBounce, 1, true);
+        fbDrawQuadCurve(fb, 21 + headX, 22 + vShift + headY + browLift - talkBounce, 38 + headX, 17 + vShift + headY + browLift - talkBounce, 54 + headX, 22 + vShift + headY + browLift - talkBounce, 1, true);
+        fbDrawQuadCurve(fb, 74 + headX, 22 + vShift + headY + browLift - talkBounce, 90 + headX, 17 + vShift + headY + browLift - talkBounce, 107 + headX, 22 + vShift + headY + browLift - talkBounce, 1, true);
     } else {
-        fbDrawThickLine(fb, 22 + headX, 20 + headY, 52 + headX, 28 + headY, 1, true);
-        fbDrawThickLine(fb, 76 + headX, 28 + headY, 106 + headX, 20 + headY, 1, true);
+        fbDrawThickLine(fb, 22 + headX, 20 + vShift + headY, 52 + headX, 28 + vShift + headY, 1, true);
+        fbDrawThickLine(fb, 76 + headX, 28 + vShift + headY, 106 + headX, 20 + vShift + headY, 1, true);
     }
 
+    // 2. Augen & Pupillen
     float breath = (mood == FaceMood::Idle) ? std::sinf(now_ms * 0.003f) * 1.5f : 0.0f;
     int offsetY = static_cast<int>(std::lroundf(breath)) + headY;
 
-    drawEyeCustom(38 + headX, 50 + offsetY, mood == FaceMood::Think, px, py);
-    drawEyeCustom(90 + headX, 50 + offsetY, false, px, py);
+    drawEyeCustom(38 + headX, 50 + vShift + offsetY, mood == FaceMood::Think, px, py);
+    drawEyeCustom(90 + headX, 50 + vShift + offsetY, false, px, py);
 
+    // 3. Mund
     int mouthX = headX / 2;
     int mouthY = headY / 2;
     if (mood == FaceMood::Idle) {
-        fbDrawQuadCurve(fb, 46 + mouthX, 88 + mouthY, 64 + mouthX, 98 + mouthY, 82 + mouthX, 88 + mouthY, 1, true);
+        fbDrawQuadCurve(fb, 46 + mouthX, 88 + vShift + mouthY, 64 + mouthX, 98 + vShift + mouthY, 82 + mouthX, 88 + vShift + mouthY, 1, true);
     } else if (mood == FaceMood::Listen) {
-        fbFillRoundRect(fb, 56 + mouthX, 89 + mouthY, 16, 10, 5, true);
-        fbFillRoundRect(fb, 59 + mouthX, 92 + mouthY, 10, 4, 2, false);
+        fbFillRoundRect(fb, 56 + mouthX, 89 + vShift + mouthY, 16, 10, 5, true);
+        fbFillRoundRect(fb, 59 + mouthX, 92 + vShift + mouthY, 10, 4, 2, false);
     } else if (mood == FaceMood::Think) {
-        fbDrawThickLine(fb, 50 + mouthX, 95 + mouthY, 78 + mouthX, 92 + mouthY, 1, true);
+        fbDrawThickLine(fb, 50 + mouthX, 95 + vShift + mouthY, 78 + mouthX, 92 + vShift + mouthY, 1, true);
     } else if (mood == FaceMood::Speak) {
         float amp = 0.25f + 0.70f * std::fabsf(std::sinf(now_ms * 0.015f) * std::cosf(now_ms * 0.006f));
         int mouthH = static_cast<int>(std::lroundf(5.0f + amp * 11.0f));
         int mouthW = static_cast<int>(std::lroundf(24.0f + amp * 12.0f));
         int r = std::min(5, mouthH / 2);
-        fbFillRoundRect(fb, 64 + mouthX - mouthW / 2, 94 + mouthY - mouthH / 2, mouthW, mouthH, r, true);
+        fbFillRoundRect(fb, 64 + mouthX - mouthW / 2, 94 + vShift + mouthY - mouthH / 2, mouthW, mouthH, r, true);
     } else {
-        fbDrawQuadCurve(fb, 48 + mouthX, 98 + mouthY, 64 + mouthX, 88 + mouthY, 80 + mouthX, 98 + mouthY, 1, true);
+        fbDrawQuadCurve(fb, 48 + mouthX, 98 + vShift + mouthY, 64 + mouthX, 88 + vShift + mouthY, 80 + mouthX, 98 + vShift + mouthY, 1, true);
     }
 
     // Akku-Anzeige (4 Balken voll = 4) im oberen rechten Eck
