@@ -392,8 +392,8 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
     if (mood == FaceMood::Idle) {
         fbDrawQuadCurve(fb, 46 + mouthX, 88 + vShift + mouthY, 64 + mouthX, 98 + vShift + mouthY, 82 + mouthX, 88 + vShift + mouthY, 1, true);
     } else if (mood == FaceMood::Listen) {
-        fbFillRoundRect(fb, 57 + mouthX, 90 + vShift + mouthY, 14, 8, 4);
-        fbStroke();
+        fbFillRoundRect(fb, 56 + mouthX, 89 + vShift + mouthY, 16, 10, 5, true);
+        fbFillRoundRect(fb, 59 + mouthX, 92 + vShift + mouthY, 10, 4, 2, false);
     } else if (mood == FaceMood::Think) {
         fbDrawThickLine(fb, 50 + mouthX, 95 + vShift + mouthY, 78 + mouthX, 92 + vShift + mouthY, 1, true);
     } else if (mood == FaceMood::Speak) {
@@ -401,7 +401,12 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         int mouthH = static_cast<int>(std::lroundf(5.0f + amp * 11.0f));
         int mouthW = static_cast<int>(std::lroundf(24.0f + amp * 12.0f));
         int r = std::min(5, mouthH / 2);
-        fbFillRoundRect(fb, 64 + mouthX - mouthW / 2, 94 + vShift + mouthY - mouthH / 2, mouthW, mouthH, r, true);
+        int mx = 64 + mouthX - mouthW / 2;
+        int my = 94 + vShift + mouthY - mouthH / 2;
+        fbFillRoundRect(fb, mx, my, mouthW, mouthH, r, true);
+        if (mouthW > 4 && mouthH > 4) {
+            fbFillRoundRect(fb, mx + 2, my + 2, mouthW - 4, mouthH - 4, std::max(0, r - 1), false);
+        }
     } else {
         fbDrawQuadCurve(fb, 48 + mouthX, 98 + vShift + mouthY, 64 + mouthX, 88 + vShift + mouthY, 80 + mouthX, 98 + vShift + mouthY, 1, true);
     }
