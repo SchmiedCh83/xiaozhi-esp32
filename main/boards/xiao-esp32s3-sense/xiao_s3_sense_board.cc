@@ -16,6 +16,12 @@
 #include <esp_adc/adc_cali.h>
 #include <esp_adc/adc_cali_scheme.h>
 #include <driver/i2c_master.h>
+#if __has_include(<driver/usb_serial_jtag.h>)
+#include <driver/usb_serial_jtag.h>
+#define HAS_USB_SERIAL_JTAG_CHECK 1
+#else
+#define HAS_USB_SERIAL_JTAG_CHECK 0
+#endif
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_interface.h>
@@ -367,6 +373,7 @@ static void ReadBatteryStatusOnGpio1(int& out_bars, bool& out_charging) {
     static bool cali_ok = false;
     static bool initialized = false;
     static float smooth_mv = -1.0f;
+    static int sample_calls = 0;
     static int ref_min_mv = 9999;
     static int ref_max_mv = 0;
     static int last_bars = 4;
@@ -395,9 +402,14 @@ static void ReadBatteryStatusOnGpio1(int& out_bars, bool& out_charging) {
         }
     }
 
+    bool usb_host_connected = false;
+#if HAS_USB_SERIAL_JTAG_CHECK
+    usb_host_connected = usb_serial_jtag_is_connected();
+#endif
+
     if (!adc_handle) {
         out_bars = last_bars;
-        out_charging = last_charging;
+        out_charging = last_charging || usb_host_connected;
         return;
     }
 
@@ -418,7 +430,7 @@ static void ReadBatteryStatusOnGpio1(int& out_bars, bool& out_charging) {
 
     if (valid_samples == 0) {
         out_bars = last_bars;
-        out_charging = last_charging;
+        out_charging = last_charging || usb_host_connected;
         return;
     }
 
@@ -440,13 +452,28 @@ static void ReadBatteryStatusOnGpio1(int& out_bars, bool& out_charging) {
         return;
     }
 
-    if (mv < ref_min_mv) ref_min_mv = mv;
-    if (mv > ref_max_mv) ref_max_mv = mv;
+    sample_calls++;
+    if (sample_calls <= 3) {
+        // Erste Start-Spitzen (WLAN/Kamera) abwarten, bevor Min/Max getrackt wird
+        ref_min_mv = mv;
+        ref_max_mv = mv;
+    } else {
+        if (mv < ref_min_mv) ref_min_mv = mv;
+        if (mv > ref_max_mv) ref_max_mv = mv;
+    }
 
-    // Ladeerkennung anhand der Ladespannung (>= 4,165 V) oder deutlichem Spannungsanstieg (+40 mV)
-    if (mv >= 4165 || (mv - ref_min_mv >= 40)) {
+    static bool prev_usb_host = false;
+    if (prev_usb_host && !usb_host_connected) {
+        last_charging = false;
+        ref_min_mv = mv;
+        ref_max_mv = mv;
+    }
+    prev_usb_host = usb_host_connected;
+
+    // Ladeerkennung: aktives USB-Kabel (PC/Hub), hohe Ladespannung (>= 4,135 V) oder Anstieg (+20 mV)
+    if (usb_host_connected || mv >= 4135 || (sample_calls > 3 && (mv - ref_min_mv >= 20))) {
         last_charging = true;
-    } else if (mv < 4120 && (ref_max_mv - mv >= 25)) {
+    } else if (mv < 4100 && (ref_max_mv - mv >= 25)) {
         last_charging = false;
         ref_min_mv = mv;
         ref_max_mv = mv;
