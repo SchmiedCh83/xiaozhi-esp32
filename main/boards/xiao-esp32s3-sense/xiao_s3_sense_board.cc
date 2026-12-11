@@ -57,6 +57,7 @@ struct Sh1107Panel {
     std::atomic<bool> battery_charging{false};
     std::atomic<bool> touch_held{false};
     std::atomic<int64_t> pet_until_ms{0};
+    std::atomic<void*> audio_codec{nullptr};
 };
 
 static esp_err_t sh1107_tx_cmd(esp_lcd_panel_io_handle_t io, uint8_t cmd) {
@@ -278,26 +279,6 @@ static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1,
         int x = static_cast<int>(std::lroundf(u * u * x0 + 2.0f * u * t * cx + t * t * x1));
         int y = static_cast<int>(std::lroundf(u * u * y0 + 2.0f * u * t * cy + t * t * y1));
         fbFillCircle(fb, x, y, r, on);
-    }
-}
-
-static void fbDrawHeart(uint8_t* fb, int cx, int cy) {
-    static constexpr uint16_t rows[7] = {
-        0b011101110,
-        0b111111111,
-        0b111111111,
-        0b011111110,
-        0b001111100,
-        0b000111000,
-        0b000010000,
-    };
-    for (int r = 0; r < 7; r++) {
-        uint16_t bits = rows[r];
-        for (int c = 0; c < 9; c++) {
-            if ((bits >> (8 - c)) & 1U) {
-                fbSetPixel(fb, cx - 4 + c, cy - 3 + r, true);
-            }
-        }
     }
 }
 
@@ -552,7 +533,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         fbFillCircle(fb, cx + eyePx - 2, cy + clampedPy - 2, 2, true);
     };
 
-    // Lustige Standby-Grimassen, Streicheln & Mini-Games (nur im Idle-Modus)
+    // Lustige Standby-Grimassen & Mini-Games (nur im Idle-Modus)
     if (mood == FaceMood::Idle && funny != FunnyFace::None) {
         if (funny == FunnyFace::WinkTongue) {
             fbDrawQuadCurve(fb, 20, 21 + vShift, 38, 13 + vShift, 54, 21 + vShift, 1, true);
@@ -591,12 +572,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillRoundRect(fb, 66, 86 + vShift, 16, 16, 8, true);
             fbFillRoundRect(fb, 70, 90 + vShift, 8, 8, 4, false);
         } else if (funny == FunnyFace::PettingHappy) {
-            // Streichel-Reaktion: Glueckliche ^ ^ Augen, W-Laecheln, Baeckchen & schwebende Herzchen
-            int h1 = static_cast<int>(std::lroundf(std::sinf(now_ms * 0.008f) * 3.0f));
-            int h2 = static_cast<int>(std::lroundf(std::cosf(now_ms * 0.008f) * 3.0f));
-            fbDrawHeart(fb, 20, 22 + vShift + h1);
-            fbDrawHeart(fb, 108, 22 + vShift + h2);
-
+            // Streichel-Reaktion: Glueckliche ^ ^ Augen, W-Laecheln & Baeckchen
             fbDrawQuadCurve(fb, 21, 55 + vShift, 38, 33 + vShift, 55, 55 + vShift, 2, true);
             fbDrawQuadCurve(fb, 73, 55 + vShift, 90, 33 + vShift, 107, 55 + vShift, 2, true);
 
@@ -1146,6 +1122,9 @@ public:
 class TrackableAudioCodec : public NoAudioCodecSimplexPdm {
 private:
     std::atomic<int64_t>& last_audio_ms_;
+    SemaphoreHandle_t output_mutex_ = nullptr;
+    std::atomic<bool> local_playing_{false};
+    bool enabled_by_local_ = false;
 
 public:
     TrackableAudioCodec(int input_sample_rate, int output_sample_rate,
@@ -1153,15 +1132,186 @@ public:
                         gpio_num_t mic_sck, gpio_num_t mic_din,
                         std::atomic<int64_t>& last_audio_ms)
         : NoAudioCodecSimplexPdm(input_sample_rate, output_sample_rate, bclk, lrck, dout, mic_sck, mic_din),
-          last_audio_ms_(last_audio_ms) {}
+          last_audio_ms_(last_audio_ms) {
+        output_mutex_ = xSemaphoreCreateMutex();
+    }
+
+    void EnableOutput(bool enable) override {
+        if (output_mutex_) xSemaphoreTake(output_mutex_, portMAX_DELAY);
+        if (!enable && local_playing_.load()) {
+            if (output_mutex_) xSemaphoreGive(output_mutex_);
+            return;
+        }
+        if (enable) {
+            enabled_by_local_ = false;
+        }
+        NoAudioCodecSimplexPdm::EnableOutput(enable);
+        if (output_mutex_) xSemaphoreGive(output_mutex_);
+    }
 
     void OutputData(std::vector<int16_t>& data) override {
+        if (output_mutex_) xSemaphoreTake(output_mutex_, portMAX_DELAY);
         NoAudioCodecSimplexPdm::OutputData(data);
+        if (output_mutex_) xSemaphoreGive(output_mutex_);
         if (!data.empty()) {
             last_audio_ms_.store(esp_timer_get_time() / 1000LL);
         }
     }
+
+    void BeginLocalOutput() {
+        if (output_mutex_) xSemaphoreTake(output_mutex_, portMAX_DELAY);
+        local_playing_.store(true);
+        if (!output_enabled()) {
+            NoAudioCodecSimplexPdm::EnableOutput(true);
+            enabled_by_local_ = true;
+        }
+        if (output_mutex_) xSemaphoreGive(output_mutex_);
+    }
+
+    void PlayLocalPcm(std::vector<int16_t>& data) {
+        if (data.empty()) return;
+        if (output_mutex_) xSemaphoreTake(output_mutex_, portMAX_DELAY);
+        if (!local_playing_.load()) {
+            if (output_mutex_) xSemaphoreGive(output_mutex_);
+            return;
+        }
+        if (!output_enabled()) {
+            NoAudioCodecSimplexPdm::EnableOutput(true);
+            enabled_by_local_ = true;
+        }
+        NoAudioCodecSimplexPdm::OutputData(data);
+        if (output_mutex_) xSemaphoreGive(output_mutex_);
+    }
+
+    void EndLocalOutput(bool allow_disable) {
+        if (output_mutex_) xSemaphoreTake(output_mutex_, portMAX_DELAY);
+        local_playing_.store(false);
+        if (allow_disable && enabled_by_local_ && output_enabled()) {
+            NoAudioCodecSimplexPdm::EnableOutput(false);
+        }
+        enabled_by_local_ = false;
+        if (output_mutex_) xSemaphoreGive(output_mutex_);
+    }
 };
+
+static void PurrAudioTask(void* arg) {
+    auto* p = reinterpret_cast<Sh1107Panel*>(arg);
+    static constexpr float kPi = 3.14159265f;
+    static constexpr float kTwoPi = 6.28318530f;
+
+    float purr_phase = 0.0f;
+    float breath_phase = 0.0f;
+    float vibrato_phase = 0.0f;
+    float env = 0.0f;
+    float lp_state = 0.0f;
+    float noise_lp = 0.0f;
+    uint32_t rng_state = 0x13579BDFU;
+    bool purr_started = false;
+    std::vector<int16_t> pcm;
+
+    while (true) {
+        auto* codec = reinterpret_cast<TrackableAudioCodec*>(p->audio_codec.load());
+        if (!codec) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+
+        int64_t now_ms = esp_timer_get_time() / 1000LL;
+        auto state = Application::GetInstance().GetDeviceState();
+        int64_t last_tts = p->last_audio_output_ms.load();
+        bool tts_quiet = (last_tts == 0) || ((now_ms - last_tts) > 350);
+        bool is_petting = p->touch_held.load() || (now_ms < p->pet_until_ms.load());
+        bool want_purr = (now_ms > 2500) && (state == kDeviceStateIdle) && tts_quiet && is_petting;
+
+        if (state != kDeviceStateIdle || !tts_quiet) {
+            if (purr_started) {
+                codec->EndLocalOutput(false);
+                purr_started = false;
+            }
+            env = 0.0f;
+            lp_state = 0.0f;
+            noise_lp = 0.0f;
+            vTaskDelay(pdMS_TO_TICKS(30));
+            continue;
+        }
+
+        if (want_purr) {
+            env = std::min(1.0f, env + 0.14f);
+        } else if (purr_started) {
+            env *= 0.78f;
+            if (env < 0.01f) {
+                env = 0.0f;
+                codec->EndLocalOutput(true);
+                purr_started = false;
+                lp_state = 0.0f;
+                noise_lp = 0.0f;
+                vTaskDelay(pdMS_TO_TICKS(30));
+                continue;
+            }
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(30));
+            continue;
+        }
+
+        if (!purr_started) {
+            codec->BeginLocalOutput();
+            purr_started = true;
+            breath_phase = 0.05f;
+        }
+
+        int sr = codec->output_sample_rate();
+        if (sr <= 0) sr = AUDIO_OUTPUT_SAMPLE_RATE;
+        int block_samples = std::max(160, sr / 50); // 20 ms Block
+        if (static_cast<int>(pcm.size()) != block_samples) {
+            pcm.resize(block_samples);
+        }
+
+        float inv_sr = 1.0f / static_cast<float>(sr);
+        float breath_inc = 0.46f * inv_sr;   // ~2.17 s pro Atemzyklus (Ein-/Ausatmen)
+        float vib_inc = 1.35f * inv_sr;
+
+        for (int i = 0; i < block_samples; i++) {
+            breath_phase += breath_inc;
+            if (breath_phase >= 1.0f) breath_phase -= 1.0f;
+
+            vibrato_phase += vib_inc;
+            if (vibrato_phase >= 1.0f) vibrato_phase -= 1.0f;
+
+            bool inhale = (breath_phase < 0.52f);
+            float local_t = inhale ? (breath_phase / 0.52f) : ((breath_phase - 0.52f) / 0.48f);
+            float breath_curve = 0.5f * (1.0f - std::cosf(kTwoPi * local_t));
+            float breath_gain = inhale ? (0.42f + 0.58f * breath_curve) : (0.32f + 0.48f * breath_curve);
+
+            float base_freq = inhale ? 26.8f : 24.2f;
+            float f0 = base_freq + 0.8f * std::sinf(kTwoPi * vibrato_phase);
+            purr_phase += f0 * inv_sr;
+            if (purr_phase >= 1.0f) purr_phase -= 1.0f;
+
+            float th = kTwoPi * purr_phase;
+            float pulse = 0.5f + 0.5f * std::sinf(th - kPi * 0.5f);
+            float harmonics =
+                0.26f * std::sinf(2.0f * th) +
+                0.44f * std::sinf(4.0f * th) +
+                0.52f * std::sinf(5.0f * th) +
+                0.38f * std::sinf(6.0f * th) +
+                0.22f * std::sinf(8.0f * th) +
+                0.10f * std::sinf(10.0f * th);
+
+            rng_state = rng_state * 1664525U + 1013904223U;
+            float white = (static_cast<float>(rng_state >> 16) / 32768.0f) - 1.0f;
+            noise_lp += 0.08f * (white - noise_lp);
+
+            float raw = (harmonics * (0.45f + 0.55f * pulse) + noise_lp * (0.14f + 0.16f * pulse)) * breath_gain;
+            lp_state += 0.16f * (raw - lp_state);
+
+            float out_f = lp_state * env * 8600.0f;
+            out_f = std::clamp(out_f, -30000.0f, 30000.0f);
+            pcm[i] = static_cast<int16_t>(out_f);
+        }
+
+        codec->PlayLocalPcm(pcm);
+    }
+}
 
 class XiaoS3SenseBoard : public WifiBoard {
 private:
@@ -1219,7 +1369,7 @@ private:
             }
             app.ToggleChatState();
         });
-        // TTP223 Touch-Sensor (D2 / GPIO 3): Streicheln loest glueckliches Gesicht mit Herzchen aus
+        // TTP223 Touch-Sensor (D2 / GPIO 3): Streicheln loest glueckliches Gesicht & Schnurren aus
         touch_button_.OnPressDown([this]() {
             if (panel_) {
                 auto* p = reinterpret_cast<Sh1107Panel*>(panel_);
@@ -1234,6 +1384,7 @@ private:
                 p->pet_until_ms.store((esp_timer_get_time() / 1000LL) + 2200LL);
             }
         });
+        xTaskCreate(PurrAudioTask, "purr_audio", 4096, reinterpret_cast<Sh1107Panel*>(panel_), 2, nullptr);
     }
 
     void InitializeCamera() {
@@ -1321,6 +1472,9 @@ public:
             AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_DIN,
             reinterpret_cast<Sh1107Panel*>(panel_)->last_audio_output_ms
         );
+        if (panel_) {
+            reinterpret_cast<Sh1107Panel*>(panel_)->audio_codec.store(&audio_codec);
+        }
         return &audio_codec;
     }
 
