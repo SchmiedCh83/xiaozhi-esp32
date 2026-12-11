@@ -11,6 +11,7 @@
 #include <esp_err.h>
 #include <esp_timer.h>
 #include <esp_camera.h>
+#include <esp_wifi.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
@@ -42,6 +43,7 @@ struct Sh1107Panel {
     std::atomic<int> track_gy_milli{0};
     std::atomic<bool> track_active{false};
     std::atomic<int64_t> last_audio_output_ms{0};
+    std::atomic<int> wifi_bars{0};
 };
 
 static esp_err_t sh1107_tx_cmd(esp_lcd_panel_io_handle_t io, uint8_t cmd) {
@@ -294,7 +296,52 @@ static void fbDrawBattery(uint8_t* fb, [[maybe_unused]] int level, int64_t now_m
     }
 }
 
-static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms) {
+static void fbDrawWifi(uint8_t* fb, int wifi_bars, [[maybe_unused]] int64_t now_ms) {
+    auto drawArc1 = [&]() {
+        for (int x = 10; x <= 14; x++) fbSetPixel(fb, x, 8, true);
+        fbSetPixel(fb, 9, 9, true);
+        fbSetPixel(fb, 15, 9, true);
+    };
+    auto drawArc2 = [&]() {
+        for (int x = 10; x <= 14; x++) fbSetPixel(fb, x, 6, true);
+        fbSetPixel(fb, 8, 7, true);
+        fbSetPixel(fb, 9, 7, true);
+        fbSetPixel(fb, 15, 7, true);
+        fbSetPixel(fb, 16, 7, true);
+        fbSetPixel(fb, 7, 8, true);
+        fbSetPixel(fb, 17, 8, true);
+    };
+    auto drawArc3 = [&]() {
+        for (int x = 9; x <= 15; x++) fbSetPixel(fb, x, 4, true);
+        fbSetPixel(fb, 7, 5, true);
+        fbSetPixel(fb, 8, 5, true);
+        fbSetPixel(fb, 16, 5, true);
+        fbSetPixel(fb, 17, 5, true);
+        fbSetPixel(fb, 5, 6, true);
+        fbSetPixel(fb, 6, 6, true);
+        fbSetPixel(fb, 18, 6, true);
+        fbSetPixel(fb, 19, 6, true);
+        fbSetPixel(fb, 4, 7, true);
+        fbSetPixel(fb, 20, 7, true);
+    };
+
+    if (wifi_bars <= 0) {
+        fbFillCircle(fb, 12, 12, 1, true);
+        drawArc1();
+        drawArc2();
+        drawArc3();
+        fbDrawThickLine(fb, 5, 4, 19, 13, 1, false);
+        fbDrawThickLine(fb, 5, 4, 19, 13, 0, true);
+        return;
+    }
+
+    fbFillCircle(fb, 12, 12, 1, true);
+    if (wifi_bars >= 2) drawArc1();
+    if (wifi_bars >= 3) drawArc2();
+    if (wifi_bars >= 4) drawArc3();
+}
+
+static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms, int wifi_bars) {
     std::memset(fb, 0, 128 * 16);
     int vShift = 16; // Gesicht 16 Pixel nach unten verschoben
 
@@ -403,6 +450,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             // Ball
             fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
         }
+        fbDrawWifi(fb, wifi_bars, now_ms);
         fbDrawBattery(fb, 4, now_ms);
         return;
     }
@@ -467,7 +515,8 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         fbDrawQuadCurve(fb, 48 + mouthX, 98 + vShift + mouthY, 64 + mouthX, 88 + vShift + mouthY, 80 + mouthX, 98 + vShift + mouthY, 1, true);
     }
 
-    // Akku-Anzeige mit Lade-Animation im oberen rechten Eck
+    // WLAN-Anzeige im oberen linken Eck & Akku-Anzeige im oberen rechten Eck
+    fbDrawWifi(fb, wifi_bars, now_ms);
     fbDrawBattery(fb, 4, now_ms);
 }
 
@@ -494,7 +543,7 @@ static void FaceRenderTask(void* arg) {
     };
 
     // Erstes neutrales Bot-Gesicht sofort anzeigen, bevor Application-Singleton abgefragt wird
-    renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0);
+    renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0, 0);
     if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
     p->top_left_byte = fb[0];
     for (uint8_t page = 0; page < 16; page++) {
@@ -627,7 +676,23 @@ static void FaceRenderTask(void* arg) {
             }
         }
 
-        renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms);
+        static int64_t last_wifi_check_ms = -1000;
+        static int wifi_bars = 0;
+        if (now_ms - last_wifi_check_ms >= 500) {
+            last_wifi_check_ms = now_ms;
+            wifi_ap_record_t ap_info = {};
+            if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+                if (ap_info.rssi >= -55) wifi_bars = 4;
+                else if (ap_info.rssi >= -67) wifi_bars = 3;
+                else if (ap_info.rssi >= -78) wifi_bars = 2;
+                else wifi_bars = 1;
+            } else {
+                wifi_bars = 0;
+            }
+            p->wifi_bars.store(wifi_bars);
+        }
+
+        renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms, wifi_bars);
 
         for (uint8_t page = 0; page < 16; page++) {
             const uint8_t* row = fb + page * 128;
