@@ -1280,32 +1280,36 @@ static void PurrAudioTask(void* arg) {
             bool inhale = (breath_phase < 0.52f);
             float local_t = inhale ? (breath_phase / 0.52f) : ((breath_phase - 0.52f) / 0.48f);
             float breath_curve = 0.5f * (1.0f - std::cosf(kTwoPi * local_t));
-            float breath_gain = inhale ? (0.42f + 0.58f * breath_curve) : (0.32f + 0.48f * breath_curve);
+            float breath_gain = inhale ? (0.68f + 0.32f * breath_curve) : (0.55f + 0.35f * breath_curve);
 
-            float base_freq = inhale ? 26.8f : 24.2f;
+            float base_freq = inhale ? 26.8f : 24.4f;
             float f0 = base_freq + 0.8f * std::sinf(kTwoPi * vibrato_phase);
             purr_phase += f0 * inv_sr;
             if (purr_phase >= 1.0f) purr_phase -= 1.0f;
 
             float th = kTwoPi * purr_phase;
-            float pulse = 0.5f + 0.5f * std::sinf(th - kPi * 0.5f);
+            float pulse = 0.35f + 0.65f * (0.5f + 0.5f * std::sinf(th - kPi * 0.5f));
+            // Harmonische im optimalen Bereich kleiner Lautsprecher (~150-480 Hz) bei ~26 Hz Schnurr-Puls
             float harmonics =
-                0.26f * std::sinf(2.0f * th) +
-                0.44f * std::sinf(4.0f * th) +
-                0.52f * std::sinf(5.0f * th) +
-                0.38f * std::sinf(6.0f * th) +
-                0.22f * std::sinf(8.0f * th) +
-                0.10f * std::sinf(10.0f * th);
+                0.28f * std::sinf(4.0f * th) +
+                0.48f * std::sinf(6.0f * th) +
+                0.62f * std::sinf(8.0f * th) +
+                0.64f * std::sinf(10.0f * th) +
+                0.52f * std::sinf(12.0f * th) +
+                0.36f * std::sinf(14.0f * th) +
+                0.22f * std::sinf(16.0f * th) +
+                0.12f * std::sinf(18.0f * th);
 
             rng_state = rng_state * 1664525U + 1013904223U;
             float white = (static_cast<float>(rng_state >> 16) / 32768.0f) - 1.0f;
-            noise_lp += 0.08f * (white - noise_lp);
+            noise_lp += 0.16f * (white - noise_lp);
 
-            float raw = (harmonics * (0.45f + 0.55f * pulse) + noise_lp * (0.14f + 0.16f * pulse)) * breath_gain;
-            lp_state += 0.16f * (raw - lp_state);
+            float raw = (harmonics * pulse + noise_lp * (0.22f + 0.25f * pulse)) * breath_gain;
+            lp_state += 0.28f * (raw - lp_state);
 
-            float out_f = lp_state * env * 8600.0f;
-            out_f = std::clamp(out_f, -30000.0f, 30000.0f);
+            float driven = std::tanhf(lp_state * 0.95f);
+            float out_f = driven * env * 26500.0f;
+            out_f = std::clamp(out_f, -31500.0f, 31500.0f);
             pcm[i] = static_cast<int16_t>(out_f);
         }
 
