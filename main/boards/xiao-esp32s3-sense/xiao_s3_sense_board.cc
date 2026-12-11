@@ -402,9 +402,6 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillRoundRect(fb, 116, static_cast<int>(p_paddleRY) - 11, 4, 22, 2, true);
             // Ball
             fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
-            // Score-Anzeige
-            fbFillRoundRect(fb, 46, 8, 12, 6, 2, true);
-            fbFillRoundRect(fb, 70, 8, 12, 6, 2, true);
         }
         fbDrawBattery(fb, 4, now_ms);
         return;
