@@ -48,6 +48,9 @@ struct Sh1107Panel {
     std::atomic<int64_t> last_audio_output_ms{0};
     std::atomic<int> wifi_bars{0};
     std::atomic<int> battery_bars{4};
+    std::atomic<bool> battery_charging{false};
+    std::atomic<bool> touch_held{false};
+    std::atomic<int64_t> pet_until_ms{0};
 };
 
 static esp_err_t sh1107_tx_cmd(esp_lcd_panel_io_handle_t io, uint8_t cmd) {
@@ -207,7 +210,7 @@ static esp_err_t esp_lcd_new_panel_sh1107_128x128(esp_lcd_panel_io_handle_t io, 
 
 // ================= 128x128 BOT-GESICHT RENDERER =================
 enum class FaceMood { Idle, Listen, Think, Speak, Error };
-enum class FunnyFace { None = 0, WinkTongue = 1, CrossEyed = 2, HappyLaugh = 3, GoofySurprise = 4, MiniPong = 5 };
+enum class FunnyFace { None = 0, WinkTongue = 1, CrossEyed = 2, HappyLaugh = 3, GoofySurprise = 4, MiniPong = 5, PettingHappy = 6 };
 
 static inline void fbSetPixel(uint8_t* fb, int x, int y, bool on) {
     if (x < 0 || x >= 128 || y < 0 || y >= 128) return;
@@ -272,7 +275,28 @@ static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1,
     }
 }
 
-static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
+static void fbDrawHeart(uint8_t* fb, int cx, int cy) {
+    static constexpr uint16_t rows[7] = {
+        0b011101110,
+        0b111111111,
+        0b111111111,
+        0b011111110,
+        0b001111100,
+        0b000111000,
+        0b000010000,
+    };
+    for (int r = 0; r < 7; r++) {
+        uint16_t bits = rows[r];
+        for (int c = 0; c < 9; c++) {
+            if ((bits >> (8 - c)) & 1U) {
+                fbSetPixel(fb, cx - 4 + c, cy - 3 + r, true);
+            }
+        }
+    }
+}
+
+static void fbDrawBattery(uint8_t* fb, int level, bool charging, int64_t now_ms) {
+    // Batterie-Gehaeuse oben rechts (x=102..123, y=4..13)
     for (int x = 102; x <= 121; x++) {
         fbSetPixel(fb, x, 4, true);
         fbSetPixel(fb, x, 13, true);
@@ -286,8 +310,41 @@ static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
         fbSetPixel(fb, 123, y, true);
     }
 
-    int active_level = std::clamp(level, 0, 4);
-    if (level <= 0) {
+    if (charging) {
+        // Kleines Blitz-Symbol links neben dem Akku (x=95..99, y=4..13)
+        static constexpr uint8_t bolt[10] = {
+            0b00110, // y=4
+            0b01100, // y=5
+            0b11000, // y=6
+            0b11100, // y=7
+            0b11111, // y=8
+            0b00111, // y=9
+            0b00110, // y=10
+            0b01100, // y=11
+            0b11000, // y=12
+            0b10000, // y=13
+        };
+        for (int ry = 0; ry < 10; ry++) {
+            for (int rx = 0; rx < 5; rx++) {
+                if ((bolt[ry] >> (4 - rx)) & 1U) {
+                    fbSetPixel(fb, 95 + rx, 4 + ry, true);
+                }
+            }
+        }
+    }
+
+    int clamped = std::clamp(level, 0, 4);
+    int active_level = clamped;
+    if (charging) {
+        if (clamped >= 4) {
+            active_level = 4; // Voll geladen am Kabel: alle 4 Balken + Blitz
+        } else {
+            // Lade-Animation: Balken laufen vom aktuellen Stand bis 4 hoch
+            int base = clamped;
+            int span = 5 - base;
+            active_level = base + static_cast<int>((now_ms / 450LL) % span);
+        }
+    } else if (clamped <= 0) {
         // Kritisch leer: Rahmen bleibt sichtbar, 1. Balken blinkt langsam als Warnung
         active_level = (((now_ms / 500LL) % 2LL) == 0) ? 1 : 0;
     }
@@ -304,13 +361,16 @@ static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
     }
 }
 
-static int ReadBatteryBarsOnGpio1() {
+static void ReadBatteryStatusOnGpio1(int& out_bars, bool& out_charging) {
     static adc_oneshot_unit_handle_t adc_handle = nullptr;
     static adc_cali_handle_t cali_handle = nullptr;
     static bool cali_ok = false;
     static bool initialized = false;
     static float smooth_mv = -1.0f;
+    static int ref_min_mv = 9999;
+    static int ref_max_mv = 0;
     static int last_bars = 4;
+    static bool last_charging = false;
 
     if (!initialized) {
         initialized = true;
@@ -336,7 +396,9 @@ static int ReadBatteryBarsOnGpio1() {
     }
 
     if (!adc_handle) {
-        return last_bars;
+        out_bars = last_bars;
+        out_charging = last_charging;
+        return;
     }
 
     int sum_mv = 0;
@@ -355,7 +417,9 @@ static int ReadBatteryBarsOnGpio1() {
     }
 
     if (valid_samples == 0) {
-        return last_bars;
+        out_bars = last_bars;
+        out_charging = last_charging;
+        return;
     }
 
     // 1:1 Spannungsteiler (2x 100 kOhm zwischen BAT+, GPIO 1 / D0 und GND) -> Pin-Spannung x 2
@@ -367,13 +431,35 @@ static int ReadBatteryBarsOnGpio1() {
     }
 
     int mv = static_cast<int>(std::lroundf(smooth_mv));
+    if (mv < 1500) {
+        // Kein Spannungsteiler / 0 V am Messpin
+        last_bars = 0;
+        last_charging = false;
+        out_bars = last_bars;
+        out_charging = last_charging;
+        return;
+    }
+
+    if (mv < ref_min_mv) ref_min_mv = mv;
+    if (mv > ref_max_mv) ref_max_mv = mv;
+
+    // Ladeerkennung anhand der Ladespannung (>= 4,165 V) oder deutlichem Spannungsanstieg (+40 mV)
+    if (mv >= 4165 || (mv - ref_min_mv >= 40)) {
+        last_charging = true;
+    } else if (mv < 4120 && (ref_max_mv - mv >= 25)) {
+        last_charging = false;
+        ref_min_mv = mv;
+        ref_max_mv = mv;
+    }
+
     if (mv >= 4050) last_bars = 4;
     else if (mv >= 3850) last_bars = 3;
     else if (mv >= 3650) last_bars = 2;
     else if (mv >= 3450) last_bars = 1;
     else last_bars = 0;
 
-    return last_bars;
+    out_bars = last_bars;
+    out_charging = last_charging;
 }
 
 static void fbDrawWifi(uint8_t* fb, int wifi_bars, [[maybe_unused]] int64_t now_ms) {
@@ -421,7 +507,7 @@ static void fbDrawWifi(uint8_t* fb, int wifi_bars, [[maybe_unused]] int64_t now_
     if (wifi_bars >= 4) drawArc3();
 }
 
-static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms, int wifi_bars, int battery_bars) {
+static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms, int wifi_bars, int battery_bars, bool battery_charging) {
     std::memset(fb, 0, 128 * 16);
     int vShift = 16; // Gesicht 16 Pixel nach unten verschoben
 
@@ -439,7 +525,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
         fbFillCircle(fb, cx + eyePx - 2, cy + clampedPy - 2, 2, true);
     };
 
-    // Lustige Standby-Grimassen & Mini-Games (nur im Idle-Modus)
+    // Lustige Standby-Grimassen, Streicheln & Mini-Games (nur im Idle-Modus)
     if (mood == FaceMood::Idle && funny != FunnyFace::None) {
         if (funny == FunnyFace::WinkTongue) {
             fbDrawQuadCurve(fb, 20, 21 + vShift, 38, 13 + vShift, 54, 21 + vShift, 1, true);
@@ -477,6 +563,23 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillCircle(fb, 88, 51 + vShift, 1, true);
             fbFillRoundRect(fb, 66, 86 + vShift, 16, 16, 8, true);
             fbFillRoundRect(fb, 70, 90 + vShift, 8, 8, 4, false);
+        } else if (funny == FunnyFace::PettingHappy) {
+            // Streichel-Reaktion: Glueckliche ^ ^ Augen, W-Laecheln, Baeckchen & schwebende Herzchen
+            int h1 = static_cast<int>(std::lroundf(std::sinf(now_ms * 0.008f) * 3.0f));
+            int h2 = static_cast<int>(std::lroundf(std::cosf(now_ms * 0.008f) * 3.0f));
+            fbDrawHeart(fb, 20, 22 + vShift + h1);
+            fbDrawHeart(fb, 108, 22 + vShift + h2);
+
+            fbDrawQuadCurve(fb, 21, 55 + vShift, 38, 33 + vShift, 55, 55 + vShift, 2, true);
+            fbDrawQuadCurve(fb, 73, 55 + vShift, 90, 33 + vShift, 107, 55 + vShift, 2, true);
+
+            // Kleine Wangen-Baeckchen
+            fbDrawThickLine(fb, 16, 67 + vShift, 24, 67 + vShift, 1, true);
+            fbDrawThickLine(fb, 104, 67 + vShift, 112, 67 + vShift, 1, true);
+
+            // Susses :3-Laecheln
+            fbDrawQuadCurve(fb, 44, 86 + vShift, 54, 98 + vShift, 64, 87 + vShift, 1, true);
+            fbDrawQuadCurve(fb, 64, 87 + vShift, 74, 98 + vShift, 84, 86 + vShift, 1, true);
         } else {
             // MiniPong: Echte Ball-Bounce-Physik mit unabhängigen Schlägern!
             static float p_ballX = 64.0f;
@@ -531,7 +634,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
         }
         fbDrawWifi(fb, wifi_bars, now_ms);
-        fbDrawBattery(fb, battery_bars, now_ms);
+        fbDrawBattery(fb, battery_bars, battery_charging, now_ms);
         return;
     }
 
@@ -597,7 +700,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
 
     // WLAN-Anzeige im oberen linken Eck & Akku-Anzeige im oberen rechten Eck
     fbDrawWifi(fb, wifi_bars, now_ms);
-    fbDrawBattery(fb, battery_bars, now_ms);
+    fbDrawBattery(fb, battery_bars, battery_charging, now_ms);
 }
 
 static void FaceRenderTask(void* arg) {
@@ -623,9 +726,12 @@ static void FaceRenderTask(void* arg) {
     };
 
     // Erstes neutrales Bot-Gesicht sofort anzeigen, bevor Application-Singleton abgefragt wird
-    int initial_bat_bars = ReadBatteryBarsOnGpio1();
+    int initial_bat_bars = 4;
+    bool initial_bat_charging = false;
+    ReadBatteryStatusOnGpio1(initial_bat_bars, initial_bat_charging);
     p->battery_bars.store(initial_bat_bars);
-    renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0, 0, initial_bat_bars);
+    p->battery_charging.store(initial_bat_charging);
+    renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0, 0, initial_bat_bars, initial_bat_charging);
     if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
     p->top_left_byte = fb[0];
     for (uint8_t page = 0; page < 16; page++) {
@@ -719,28 +825,34 @@ static void FaceRenderTask(void* arg) {
         gx += (target_gx - gx) * follow_alpha;
         gy += (target_gy - gy) * follow_alpha;
 
+        bool is_petting = p->touch_held.load() || (now_ms < p->pet_until_ms.load());
         FunnyFace funny = FunnyFace::None;
         if (mood == FaceMood::Idle) {
-            if (state != kDeviceStateIdle) {
-                idle_start_ms = now_ms;
-            }
-            if (idle_start_ms == 0) {
-                idle_start_ms = now_ms;
-            }
-            int64_t idle_duration = now_ms - idle_start_ms;
-            if (idle_duration >= 900000LL && idle_duration < 925000LL) {
-                funny = FunnyFace::MiniPong;
-            } else if (idle_duration >= 925000LL) {
+            if (is_petting) {
+                funny = FunnyFace::PettingHappy;
                 idle_start_ms = now_ms;
             } else {
-                int64_t cycle = (now_ms / 1000LL) % 20LL;
-                if (cycle >= 12LL && cycle < 15LL) {
-                    int face_idx = static_cast<int>(((now_ms / 1000LL) / 20LL) % 4LL);
-                    switch (face_idx) {
-                        case 0: funny = FunnyFace::WinkTongue; break;
-                        case 1: funny = FunnyFace::CrossEyed; break;
-                        case 2: funny = FunnyFace::HappyLaugh; break;
-                        case 3: funny = FunnyFace::GoofySurprise; break;
+                if (state != kDeviceStateIdle) {
+                    idle_start_ms = now_ms;
+                }
+                if (idle_start_ms == 0) {
+                    idle_start_ms = now_ms;
+                }
+                int64_t idle_duration = now_ms - idle_start_ms;
+                if (idle_duration >= 900000LL && idle_duration < 925000LL) {
+                    funny = FunnyFace::MiniPong;
+                } else if (idle_duration >= 925000LL) {
+                    idle_start_ms = now_ms;
+                } else {
+                    int64_t cycle = (now_ms / 1000LL) % 20LL;
+                    if (cycle >= 12LL && cycle < 15LL) {
+                        int face_idx = static_cast<int>(((now_ms / 1000LL) / 20LL) % 4LL);
+                        switch (face_idx) {
+                            case 0: funny = FunnyFace::WinkTongue; break;
+                            case 1: funny = FunnyFace::CrossEyed; break;
+                            case 2: funny = FunnyFace::HappyLaugh; break;
+                            case 3: funny = FunnyFace::GoofySurprise; break;
+                        }
                     }
                 }
             }
@@ -776,13 +888,15 @@ static void FaceRenderTask(void* arg) {
 
         static int64_t last_bat_check_ms = -2000;
         static int battery_bars = 4;
+        static bool battery_charging = false;
         if (now_ms - last_bat_check_ms >= 2000) {
             last_bat_check_ms = now_ms;
-            battery_bars = ReadBatteryBarsOnGpio1();
+            ReadBatteryStatusOnGpio1(battery_bars, battery_charging);
             p->battery_bars.store(battery_bars);
+            p->battery_charging.store(battery_charging);
         }
 
-        renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms, wifi_bars, battery_bars);
+        renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms, wifi_bars, battery_bars, battery_charging);
 
         for (uint8_t page = 0; page < 16; page++) {
             const uint8_t* row = fb + page * 128;
@@ -1078,13 +1192,20 @@ private:
             }
             app.ToggleChatState();
         });
-        touch_button_.OnClick([this]() {
-            auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) {
-                EnterWifiConfigMode();
-                return;
+        // TTP223 Touch-Sensor (D2 / GPIO 3): Streicheln loest glueckliches Gesicht mit Herzchen aus
+        touch_button_.OnPressDown([this]() {
+            if (panel_) {
+                auto* p = reinterpret_cast<Sh1107Panel*>(panel_);
+                p->touch_held.store(true);
+                p->pet_until_ms.store((esp_timer_get_time() / 1000LL) + 2800LL);
             }
-            app.ToggleChatState();
+        });
+        touch_button_.OnPressUp([this]() {
+            if (panel_) {
+                auto* p = reinterpret_cast<Sh1107Panel*>(panel_);
+                p->touch_held.store(false);
+                p->pet_until_ms.store((esp_timer_get_time() / 1000LL) + 2200LL);
+            }
         });
     }
 
@@ -1154,7 +1275,7 @@ private:
     }
 
 public:
-    XiaoS3SenseBoard() : boot_button_(BOOT_BUTTON_GPIO), touch_button_(TOUCH_BUTTON_GPIO) {
+    XiaoS3SenseBoard() : boot_button_(BOOT_BUTTON_GPIO), touch_button_(TOUCH_BUTTON_GPIO, true) {
         InitializeDisplayI2c();
         InitializeOledDisplay();
         InitializeCamera();
