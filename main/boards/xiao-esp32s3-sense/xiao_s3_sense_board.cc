@@ -12,6 +12,9 @@
 #include <esp_timer.h>
 #include <esp_camera.h>
 #include <esp_wifi.h>
+#include <esp_adc/adc_oneshot.h>
+#include <esp_adc/adc_cali.h>
+#include <esp_adc/adc_cali_scheme.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
@@ -44,6 +47,7 @@ struct Sh1107Panel {
     std::atomic<bool> track_active{false};
     std::atomic<int64_t> last_audio_output_ms{0};
     std::atomic<int> wifi_bars{0};
+    std::atomic<int> battery_bars{4};
 };
 
 static esp_err_t sh1107_tx_cmd(esp_lcd_panel_io_handle_t io, uint8_t cmd) {
@@ -268,7 +272,7 @@ static void fbDrawQuadCurve(uint8_t* fb, int x0, int y0, int cx, int cy, int x1,
     }
 }
 
-static void fbDrawBattery(uint8_t* fb, [[maybe_unused]] int level, int64_t now_ms) {
+static void fbDrawBattery(uint8_t* fb, int level, int64_t now_ms) {
     for (int x = 102; x <= 121; x++) {
         fbSetPixel(fb, x, 4, true);
         fbSetPixel(fb, x, 13, true);
@@ -281,8 +285,12 @@ static void fbDrawBattery(uint8_t* fb, [[maybe_unused]] int level, int64_t now_m
         fbSetPixel(fb, 122, y, true);
         fbSetPixel(fb, 123, y, true);
     }
-    int anim_level = static_cast<int>((now_ms / 450LL) % 5LL);
-    int active_level = (anim_level == 0) ? 4 : anim_level;
+
+    int active_level = std::clamp(level, 0, 4);
+    if (level <= 0) {
+        // Kritisch leer: Rahmen bleibt sichtbar, 1. Balken blinkt langsam als Warnung
+        active_level = (((now_ms / 500LL) % 2LL) == 0) ? 1 : 0;
+    }
 
     for (int b = 0; b < 4; b++) {
         if (b < active_level) {
@@ -294,6 +302,78 @@ static void fbDrawBattery(uint8_t* fb, [[maybe_unused]] int level, int64_t now_m
             }
         }
     }
+}
+
+static int ReadBatteryBarsOnGpio1() {
+    static adc_oneshot_unit_handle_t adc_handle = nullptr;
+    static adc_cali_handle_t cali_handle = nullptr;
+    static bool cali_ok = false;
+    static bool initialized = false;
+    static float smooth_mv = -1.0f;
+    static int last_bars = 4;
+
+    if (!initialized) {
+        initialized = true;
+        adc_oneshot_unit_init_cfg_t init_cfg = {};
+        init_cfg.unit_id = ADC_UNIT_1;
+        if (adc_oneshot_new_unit(&init_cfg, &adc_handle) == ESP_OK && adc_handle != nullptr) {
+            adc_oneshot_chan_cfg_t chan_cfg = {};
+            chan_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+            chan_cfg.atten = ADC_ATTEN_DB_12;
+            adc_oneshot_config_channel(adc_handle, ADC_CHANNEL_0, &chan_cfg); // GPIO 1 = D0 = ADC1_CH0
+
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+            adc_cali_curve_fitting_config_t cali_cfg = {};
+            cali_cfg.unit_id = ADC_UNIT_1;
+            cali_cfg.chan = ADC_CHANNEL_0;
+            cali_cfg.atten = ADC_ATTEN_DB_12;
+            cali_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
+            if (adc_cali_create_scheme_curve_fitting(&cali_cfg, &cali_handle) == ESP_OK) {
+                cali_ok = true;
+            }
+#endif
+        }
+    }
+
+    if (!adc_handle) {
+        return last_bars;
+    }
+
+    int sum_mv = 0;
+    int valid_samples = 0;
+    for (int i = 0; i < 16; i++) {
+        int raw = 0;
+        if (adc_oneshot_read(adc_handle, ADC_CHANNEL_0, &raw) == ESP_OK) {
+            int pin_mv = 0;
+            if (cali_ok && adc_cali_raw_to_voltage(cali_handle, raw, &pin_mv) == ESP_OK) {
+                sum_mv += pin_mv;
+            } else {
+                sum_mv += (raw * 3100) / 4095;
+            }
+            valid_samples++;
+        }
+    }
+
+    if (valid_samples == 0) {
+        return last_bars;
+    }
+
+    // 1:1 Spannungsteiler (2x 100 kOhm zwischen BAT+, GPIO 1 / D0 und GND) -> Pin-Spannung x 2
+    int bat_mv = (sum_mv / valid_samples) * 2;
+    if (smooth_mv < 0.0f) {
+        smooth_mv = static_cast<float>(bat_mv);
+    } else {
+        smooth_mv = smooth_mv * 0.70f + static_cast<float>(bat_mv) * 0.30f;
+    }
+
+    int mv = static_cast<int>(std::lroundf(smooth_mv));
+    if (mv >= 4050) last_bars = 4;
+    else if (mv >= 3850) last_bars = 3;
+    else if (mv >= 3650) last_bars = 2;
+    else if (mv >= 3450) last_bars = 1;
+    else last_bars = 0;
+
+    return last_bars;
 }
 
 static void fbDrawWifi(uint8_t* fb, int wifi_bars, [[maybe_unused]] int64_t now_ms) {
@@ -341,7 +421,7 @@ static void fbDrawWifi(uint8_t* fb, int wifi_bars, [[maybe_unused]] int64_t now_
     if (wifi_bars >= 4) drawArc3();
 }
 
-static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms, int wifi_bars) {
+static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, float gx, float gy, bool blinking, int64_t now_ms, int wifi_bars, int battery_bars) {
     std::memset(fb, 0, 128 * 16);
     int vShift = 16; // Gesicht 16 Pixel nach unten verschoben
 
@@ -451,7 +531,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
             fbFillCircle(fb, static_cast<int>(p_ballX), static_cast<int>(p_ballY), 3, true);
         }
         fbDrawWifi(fb, wifi_bars, now_ms);
-        fbDrawBattery(fb, 4, now_ms);
+        fbDrawBattery(fb, battery_bars, now_ms);
         return;
     }
 
@@ -517,7 +597,7 @@ static void renderBotFaceFrame(uint8_t* fb, FaceMood mood, FunnyFace funny, floa
 
     // WLAN-Anzeige im oberen linken Eck & Akku-Anzeige im oberen rechten Eck
     fbDrawWifi(fb, wifi_bars, now_ms);
-    fbDrawBattery(fb, 4, now_ms);
+    fbDrawBattery(fb, battery_bars, now_ms);
 }
 
 static void FaceRenderTask(void* arg) {
@@ -543,7 +623,9 @@ static void FaceRenderTask(void* arg) {
     };
 
     // Erstes neutrales Bot-Gesicht sofort anzeigen, bevor Application-Singleton abgefragt wird
-    renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0, 0);
+    int initial_bat_bars = ReadBatteryBarsOnGpio1();
+    p->battery_bars.store(initial_bat_bars);
+    renderBotFaceFrame(fb, FaceMood::Idle, FunnyFace::None, 0.0f, 0.0f, false, 0, 0, initial_bat_bars);
     if (p->io_mutex) xSemaphoreTake(p->io_mutex, portMAX_DELAY);
     p->top_left_byte = fb[0];
     for (uint8_t page = 0; page < 16; page++) {
@@ -692,7 +774,15 @@ static void FaceRenderTask(void* arg) {
             p->wifi_bars.store(wifi_bars);
         }
 
-        renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms, wifi_bars);
+        static int64_t last_bat_check_ms = -2000;
+        static int battery_bars = 4;
+        if (now_ms - last_bat_check_ms >= 2000) {
+            last_bat_check_ms = now_ms;
+            battery_bars = ReadBatteryBarsOnGpio1();
+            p->battery_bars.store(battery_bars);
+        }
+
+        renderBotFaceFrame(fb, mood, funny, gx, gy, blinking, now_ms, wifi_bars, battery_bars);
 
         for (uint8_t page = 0; page < 16; page++) {
             const uint8_t* row = fb + page * 128;
